@@ -378,6 +378,15 @@ export default function AdminApp({
                           <div style={{ color: 'var(--text-3)', fontSize: 11 }}>
                             {[l.email, l.phone, l.zip].filter(Boolean).join(' · ')}
                           </div>
+                          {l.photos && l.photos.length > 0 && (
+                            <div className="qd-photos" style={{ marginTop: 6 }}>
+                              {l.photos.map((p, i) => (
+                                <a key={i} href={p} target="_blank" rel="noreferrer" title="Open full photo">
+                                  <img src={p} alt={`View ${i + 1}`} style={{ width: 64, height: 40 }} />
+                                </a>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="num">{money(l.total)}</td>
                         <td className="num" style={{ whiteSpace: 'nowrap' }}>

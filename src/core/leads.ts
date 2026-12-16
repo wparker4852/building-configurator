@@ -18,6 +18,12 @@ export interface StoredLead {
   total: number;
   shareLink: string;
   audience: Audience;
+  /**
+   * Views the customer captured, as small JPEG data URLs. Kept small (about
+   * 360px, ~15 KB each) so a few hundred leads still fit in browser storage;
+   * the full-size photos go in the quote document itself.
+   */
+  photos?: string[];
 }
 
 const KEY = 'bc.leads.v1';
@@ -41,7 +47,13 @@ export function saveLead(lead: Omit<StoredLead, 'id' | 'createdAt'>): StoredLead
   try {
     localStorage.setItem(KEY, JSON.stringify([record, ...listLeads()].slice(0, 500)));
   } catch {
-    // Storage full or blocked; the quote document is still produced.
+    // Storage full: try again without the photos before giving up. The quote
+    // document is produced either way.
+    try {
+      localStorage.setItem(KEY, JSON.stringify([{ ...record, photos: undefined }, ...listLeads()].slice(0, 500)));
+    } catch {
+      // Blocked entirely.
+    }
   }
   return record;
 }
@@ -55,7 +67,7 @@ export function deleteLead(id: string): void {
 }
 
 export function leadsToCsv(leads: StoredLead[]): string {
-  const cols: (keyof StoredLead)[] = [
+  const cols: Exclude<keyof StoredLead, 'photos'>[] = [
     'createdAt', 'quoteNo', 'name', 'email', 'phone', 'zip', 'modelId', 'total', 'audience', 'notes', 'shareLink',
   ];
   const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;

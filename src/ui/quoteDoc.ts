@@ -69,11 +69,13 @@ export function buildQuoteHtml(opts: {
   quote: Quote;
   lead: Lead;
   image: string | null;
+  /** Views the customer captured; shown instead of the automatic render when present. */
+  photos?: string[];
   audience: Audience;
   shareLink: string;
   quoteNo: string;
 }): string {
-  const { cfg, catalog, geo, quote, lead, image, audience, shareLink, quoteNo } = opts;
+  const { cfg, catalog, geo, quote, lead, image, photos = [], audience, shareLink, quoteNo } = opts;
   const brand = catalog.branding;
   // Walker yellow for the rules, bars and total; the site without its scheme for the footer.
   const Y = esc(brand.accent || BRAND.colors.yellow);
@@ -127,6 +129,10 @@ export function buildQuoteHtml(opts: {
   /* The canvas is taller than the building needs; crop to the interesting part. */
   .hero { width: 100%; height: 3.4in; object-fit: cover; object-position: 50% 58%;
           border-radius: 8px; border: 1px solid #d8d8d8; display: block; }
+  /* Customer-framed photos: kept whole-ish, since they chose the framing. */
+  .shot { width: 100%; height: 2.1in; object-fit: cover; border-radius: 8px; border: 1px solid #d8d8d8; display: block; break-inside: avoid; }
+  .shot.first { height: 3.6in; }
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
   .cols { display: flex; gap: 26px; align-items: flex-start; }
   .cols > * { flex: 1; min-width: 0; }
   table { width: 100%; border-collapse: collapse; }
@@ -161,7 +167,11 @@ export function buildQuoteHtml(opts: {
 
   ${contact ? `<div class="callout"><strong>Prepared for</strong><br>${contact}${lead.notes ? `<br><span class="muted">${esc(lead.notes)}</span>` : ''}</div>` : ''}
 
-  ${image ? `<h2>Your design</h2><img class="hero" src="${image}" alt="3D view of the building">` : ''}
+  ${photos.length
+    ? `<h2>Your design</h2>
+  <img class="shot first" src="${esc(photos[0])}" alt="Your view of the building">
+  ${photos.length > 1 ? `<div class="shots">${photos.slice(1).map((p, i) => `<img class="shot" src="${esc(p)}" alt="View ${i + 2}">`).join('')}</div>` : ''}`
+    : image ? `<h2>Your design</h2><img class="hero" src="${image}" alt="3D view of the building">` : ''}
 
   <div class="cols">
     <div>

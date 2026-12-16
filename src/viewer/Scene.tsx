@@ -1,17 +1,18 @@
 // The 3D canvas: lighting, ground, camera presets, the walk-in view, overlays
 // and screenshot capture.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls, Sky } from '@react-three/drei';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { BuildingConfig, Catalog, PlanItem } from '../core/types';
 import type { BuildingGeometry } from '../core/geometry';
 import { feetInches } from '../core/format';
 import Building from './Building';
 import Equipment from './Equipment';
 import { checkFit, placedRect } from '../core/floorPlan';
-import { groundTexture } from './materials';
+import { apronTexture, grassTuftTexture, groundMacroTexture, groundTexture } from './materials';
 import type { HeadOffset } from './headTracking';
 
 export type ViewPreset = 'iso' | 'front' | 'back' | 'side' | 'top';
@@ -204,20 +205,181 @@ function standingSpot(items: PlanItem[], geo: BuildingGeometry): { x: number; z:
   return candidates.find(clear) ?? candidates[0];
 }
 
+/** Feet of grass per ground-texture tile, and per field-scale variation tile. */
+const GRASS_TILE = 6;
+const MACRO_TILE = 120;
+
+/**
+ * Multiplies the grass by a field-scale variation map sampled in world space,
+ * so the 6' grass tile never shows as a repeat across the lawn.
+ */
+function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.Texture) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.macroMap = { value: macro };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vFieldXZ;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvFieldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D macroMap;\nvarying vec2 vFieldXZ;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 field = texture2D(macroMap, vFieldXZ / ${MACRO_TILE.toFixed(1)}).rgb;
+        vec3 field2 = texture2D(macroMap, vFieldXZ / ${(MACRO_TILE * 3.7).toFixed(1)} + 0.37).rgb;
+        diffuseColor.rgb *= (field * 2.0) * mix(vec3(1.0), field2 * 2.0, 0.5);`,
+      );
+  };
+  material.customProgramCacheKey = () => 'field-variation';
+}
+
 function Ground({ radius, scenery }: { radius: number; scenery: boolean }) {
-  const tex = useMemo(() => groundTexture(), []);
+  const size = radius * 14;
+  const grass = useMemo(() => {
+    const map = groundTexture().clone();
+    map.needsUpdate = true;
+    map.repeat.set(size / GRASS_TILE, size / GRASS_TILE);
+    const m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
+    withFieldVariation(m, groundMacroTexture());
+    return m;
+  }, [size]);
+  useEffect(() => () => grass.dispose(), [grass]);
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
-      <planeGeometry args={[radius * 14, radius * 14]} />
+      <planeGeometry args={[size, size]} />
       {/* Keyed so the swap builds a fresh material rather than leaving the
           grass map on the old one. */}
       {scenery ? (
-        <meshStandardMaterial key="grass" map={tex} roughness={1} metalness={0} />
+        <primitive key="grass" object={grass} attach="material" />
       ) : (
         <meshStandardMaterial key="plain" color="#c9cfd4" roughness={1} metalness={0} />
       )}
     </mesh>
   );
+}
+
+/** Feet the worn apron runs past the building, and how wide its edge fades. */
+const APRON_MARGIN = 7;
+const APRON_FEATHER = 4;
+
+/** The site's footprint (building, overhangs, lean-tos) as a half-extent rectangle. */
+function siteExtent(geo: BuildingGeometry) {
+  const b = geo.bounds;
+  return { halfX: Math.max(-b.minX, b.maxX), halfZ: Math.max(-b.minZ, b.maxZ) };
+}
+
+/**
+ * Worn earth around the building, fading into the grass along an irregular
+ * edge, the way a real site looks after the crew has been and gone. Scenery
+ * only; it is not a priced pad.
+ */
+function Apron({ geo }: { geo: BuildingGeometry }) {
+  const { halfX, halfZ } = siteExtent(geo);
+  const w = Math.round((halfX + APRON_MARGIN) * 2);
+  const l = Math.round((halfZ + APRON_MARGIN) * 2);
+  const map = useMemo(() => apronTexture(w, l, APRON_FEATHER), [w, l]);
+  return (
+    // Sits just above the lawn (-0.02) and below the pad's top (+0.01). No
+    // polygon offset: at low camera angles it pulled the apron over the pad.
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.008, 0]} receiveShadow renderOrder={-1}>
+      <planeGeometry args={[w, l]} />
+      <meshStandardMaterial map={map} transparent depthWrite={false} roughness={1} metalness={0} />
+    </mesh>
+  );
+}
+
+/** A tiny seeded generator so the tufts never reshuffle between renders. */
+function mulberry(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Two crossed cards, base at the origin, each built front-and-back from two
+ * single-sided planes. Normals point up so a clump lights like the lawn, not
+ * like a sign. (A double-sided material flips the normal on the back face,
+ * which lit half the clumps from below and drew them black.)
+ */
+function tuftGeometry(): THREE.BufferGeometry {
+  const base = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+  const parts = [0, 0.5, 1, 1.5].map((turns) => base.clone().rotateY(turns * Math.PI));
+  const g = mergeGeometries(parts)!;
+  const n = g.getAttribute('normal');
+  for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
+  base.dispose();
+  parts.forEach((p) => p.dispose());
+  return g;
+}
+
+/**
+ * Clumps of taller grass scattered over the lawn: thick near the site,
+ * thinning with distance, none on the worn apron. Instanced, so thousands
+ * cost one draw call; fewer on phones.
+ */
+function GrassTufts({ geo, radius }: { geo: BuildingGeometry; radius: number }) {
+  const { halfX, halfZ } = siteExtent(geo);
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const geometry = useMemo(() => tuftGeometry(), []);
+  const material = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        map: grassTuftTexture(),
+        alphaTest: 0.45,
+        side: THREE.FrontSide,
+        roughness: 1,
+        metalness: 0,
+      }),
+    [],
+  );
+  useEffect(() => () => { geometry.dispose(); material.dispose(); }, [geometry, material]);
+  const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+  const count = coarse ? 2000 : 6000;
+
+  useLayoutEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const rnd = mulberry(Math.round(halfX * 31 + halfZ * 17));
+    // Keep clear of the solid part of the apron; tufts may creep into its fade.
+    const clearX = halfX + APRON_MARGIN - APRON_FEATHER * 0.6;
+    const clearZ = halfZ + APRON_MARGIN - APRON_FEATHER * 0.6;
+    const reach = Math.min(radius * 2.4, 260);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const color = new THREE.Color();
+    let placed = 0;
+    for (let tries = 0; placed < count && tries < count * 6; tries++) {
+      // Squared falloff: most clumps land near the building where they are seen.
+      const d = Math.max(clearX, clearZ) * 0.6 + Math.pow(rnd(), 1.6) * reach;
+      const ang = rnd() * Math.PI * 2;
+      const x = Math.cos(ang) * d;
+      const z = Math.sin(ang) * d;
+      if (Math.abs(x) < clearX && Math.abs(z) < clearZ) continue;
+      const h = 0.35 + rnd() * 0.5;
+      pos.set(x, -0.02, z);
+      q.setFromAxisAngle(up, rnd() * Math.PI);
+      scl.set(h * (1 + rnd() * 0.5), h, h * (1 + rnd() * 0.5));
+      m.compose(pos, q, scl);
+      mesh.setMatrixAt(placed, m);
+      const v = 0.7 + rnd() * 0.22;
+      color.setRGB(v, v * (0.97 + rnd() * 0.06), v * 0.92);
+      mesh.setColorAt(placed, color);
+      placed++;
+    }
+    mesh.count = placed;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [halfX, halfZ, radius, count]);
+
+  return <instancedMesh ref={ref} args={[geometry, material, count]} receiveShadow frustumCulled={false} />;
 }
 
 function Lighting({ radius }: { radius: number }) {
@@ -305,7 +467,7 @@ function DimLine({
   const tick = over.clone().add(along).multiplyScalar(0.35);
   const mid = a2.clone().add(b2).multiplyScalar(0.5).add(over.clone().multiplyScalar(1.6));
   return (
-    <group>
+    <group userData={OVERLAY}>
       <Line points={[a, a2.clone().add(over)]} color={color} lineWidth={1} dashed dashSize={0.35} gapSize={0.25} />
       <Line points={[b, b2.clone().add(over)]} color={color} lineWidth={1} dashed dashSize={0.35} gapSize={0.25} />
       <Line points={[a2, b2]} color={color} lineWidth={1.5} />
@@ -452,7 +614,7 @@ function OrientationLabels({ cfg, inside, xray }: { cfg: BuildingConfig; inside:
   });
 
   return (
-    <group position={[0, 0.03, 0]}>
+    <group position={[0, 0.03, 0]} userData={OVERLAY}>
       {sides.map((s, i) => (
         <group key={s.text} rotation={[0, s.yaw, 0]}>
           {/* Flip the word in its own plane inside, so it reads from the center. */}
@@ -465,16 +627,49 @@ function OrientationLabels({ cfg, inside, xray }: { cfg: BuildingConfig; inside:
   );
 }
 
-function Capture({ onReady }: { onReady?: (fn: () => string) => void }) {
+export interface CaptureOptions {
+  /** Longest side of the image in pixels; the render is scaled down to fit. */
+  maxSize?: number;
+  /** JPEG quality, 0..1. */
+  quality?: number;
+  /**
+   * Hide dimension lines and orientation labels. Their text labels are page
+   * overlays that never reach the canvas, so a photo would show bare lines.
+   */
+  clean?: boolean;
+}
+export type CaptureFn = (opts?: CaptureOptions) => string;
+
+/** Marks a group as a viewport overlay that clean captures leave out. */
+const OVERLAY = { overlay: true };
+
+function Capture({ onReady }: { onReady?: (fn: CaptureFn) => void }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
   useEffect(() => {
     if (!onReady) return;
-    onReady(() => {
+    onReady(({ maxSize = 1600, quality = 0.88, clean = false } = {}) => {
+      const hidden: THREE.Object3D[] = [];
+      if (clean) {
+        scene.traverse((o) => {
+          if (o.userData.overlay && o.visible) {
+            o.visible = false;
+            hidden.push(o);
+          }
+        });
+      }
       // Render on demand so the buffer is guaranteed fresh at capture time.
       gl.render(scene, camera);
-      return gl.domElement.toDataURL('image/png');
+      const src = gl.domElement;
+      const scale = Math.min(1, maxSize / Math.max(src.width, src.height));
+      const out = document.createElement('canvas');
+      out.width = Math.round(src.width * scale);
+      out.height = Math.round(src.height * scale);
+      out.getContext('2d')!.drawImage(src, 0, 0, out.width, out.height);
+      for (const o of hidden) o.visible = true;
+      if (hidden.length) gl.render(scene, camera);
+      return out.toDataURL('image/jpeg', quality);
     });
   }, [gl, scene, camera, onReady]);
   return null;
@@ -491,7 +686,7 @@ export interface SceneProps {
   frameOnly: boolean;
   /** Live head-tracking offset, or null when tracking is off. */
   headOffset?: HeadOffset | null;
-  onCaptureReady?: (fn: () => string) => void;
+  onCaptureReady?: (fn: CaptureFn) => void;
 }
 
 export default function Scene({
@@ -532,6 +727,8 @@ export default function Scene({
       )}
       <Lighting radius={radius} />
       <Ground radius={radius} scenery={layers.scenery} />
+      {layers.scenery && <Apron geo={geo} />}
+      {layers.scenery && <GrassTufts geo={geo} radius={radius} />}
       <Building cfg={cfg} catalog={catalog} geo={geo} frameOnly={frameOnly} />
       {layers.equipment && items.length > 0 && <Equipment items={items} fits={fits} />}
       {layers.dimensions && !inside && <Dimensions cfg={cfg} geo={geo} />}

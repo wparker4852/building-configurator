@@ -9,7 +9,7 @@ import { defaultConfigFor } from '../core/catalog';
 import { readConfigFromUrl, shareLinkFor, writeConfigToUrl } from '../core/serialize';
 import { saveLead } from '../core/leads';
 import { getSupplier } from '../core/suppliers';
-import Scene, { type CameraView, type Layers, type ViewPreset } from '../viewer/Scene';
+import Scene, { type CameraView, type CaptureFn, type Layers, type ViewPreset } from '../viewer/Scene';
 import { startHeadTracking, type HeadOffset } from '../viewer/headTracking';
 import OptionPanel from './OptionPanel';
 import FloorPlan from './FloorPlan';
@@ -99,7 +99,25 @@ const Icon = {
       <path d="M12 13v4M10 20l2-3 2 3M9.5 15h5" />
     </svg>
   ),
+  // Camera: capture this view for the quote.
+  camera: (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4V8Z" />
+      <circle cx="12" cy="13" r="3.4" />
+    </svg>
+  ),
 };
+
+/** Most views a customer can attach to one quote. */
+const MAX_PHOTOS = 6;
+
+interface Photo {
+  id: string;
+  /** Full size, for the quote document. */
+  url: string;
+  /** ~360px, for the tray, the dialog and the stored lead. */
+  thumb: string;
+}
 
 export default function ConfiguratorApp({
   catalog,
@@ -174,7 +192,28 @@ export default function ConfiguratorApp({
   useEffect(() => () => stopTracking.current?.(), []);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const captureRef = useRef<(() => string) | null>(null);
+  const captureRef = useRef<CaptureFn | null>(null);
+  // Views the customer framed and captured. Session only: too big for the share link.
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [flash, setFlash] = useState(false);
+  const capturePhoto = useCallback(() => {
+    const capture = captureRef.current;
+    if (!capture) return;
+    if (photos.length >= MAX_PHOTOS) {
+      setToast(`You have ${MAX_PHOTOS} photos — remove one to add another`);
+      return;
+    }
+    try {
+      const url = capture({ clean: true, maxSize: 1600, quality: 0.86 });
+      const thumb = capture({ clean: true, maxSize: 320, quality: 0.62 });
+      setPhotos((p) => [...p, { id: `p${Date.now().toString(36)}`, url, thumb }]);
+      setFlash(true);
+      setTimeout(() => setFlash(false), 180);
+      setToast(`Photo ${photos.length + 1} of ${MAX_PHOTOS} saved — it will go on your quote`);
+    } catch {
+      setToast('Could not capture this view');
+    }
+  }, [photos.length]);
 
   const geo = useMemo(() => buildGeometry(cfg, catalog), [cfg, catalog]);
   const quote = useMemo(() => priceBuilding(cfg, catalog, geo), [cfg, catalog, geo]);
@@ -267,6 +306,7 @@ export default function ConfiguratorApp({
         total: quote.total,
         shareLink,
         audience,
+        photos: photos.map((p) => p.thumb),
       });
 
       postToHost({
@@ -282,12 +322,12 @@ export default function ConfiguratorApp({
       });
 
       openQuoteDocument(
-        buildQuoteHtml({ cfg, catalog, geo, quote, lead, image, audience, shareLink, quoteNo }),
+        buildQuoteHtml({ cfg, catalog, geo, quote, lead, image, photos: photos.map((p) => p.url), audience, shareLink, quoteNo }),
       );
       setQuoteOpen(false);
       setToast(audience === 'internal' ? `Quote sheet ${quoteNo} generated` : "Thanks — we'll be in touch shortly");
     },
-    [cfg, catalog, geo, quote, audience],
+    [cfg, catalog, geo, quote, audience, photos],
   );
 
   // What the legs are at this size, and from what height the book upgrades them.
@@ -345,6 +385,7 @@ export default function ConfiguratorApp({
               pressed: layers.dimensions,
             })}
             {toolButton('Frame only', Icon.frame, () => setFrameOnly((s) => !s), { pressed: frameOnly })}
+            {toolButton('Capture this view for your quote', Icon.camera, capturePhoto, { disabled: mode === '2d' })}
             {toolButton('Clear doors, windows & items', Icon.broom, clearItems, {
               disabled: !cfg.openings.length && !cfg.planItems?.length,
             })}
@@ -463,6 +504,28 @@ export default function ConfiguratorApp({
               captureRef.current = fn;
             }}
           />
+          {flash && <div className="stage-flash" aria-hidden="true" />}
+          {photos.length > 0 && (
+            <div className="photo-tray" aria-label="Your photos">
+              <span className="photo-tray-label">
+                Photos {photos.length}/{MAX_PHOTOS}
+              </span>
+              <div className="photo-tray-row">
+                {photos.map((p, i) => (
+                  <div key={p.id} className="photo-thumb">
+                    <img src={p.thumb} alt={`Captured view ${i + 1}`} />
+                    <button
+                      aria-label={`Remove photo ${i + 1}`}
+                      title="Remove"
+                      onClick={() => setPhotos((list) => list.filter((x) => x.id !== p.id))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {mode === 'inside' && <div className="stage-hint">Drag to look around · scroll to widen the lens</div>}
           {frameOnly && mode !== '2d' && <div className="stage-hint frame-note">{legNote}</div>}
           {mode === '2d' && <FloorPlan cfg={cfg} geo={geo} update={update} />}
@@ -498,6 +561,7 @@ export default function ConfiguratorApp({
         <QuoteDialog
           audience={audience}
           total={money(quote.total)}
+          photos={photos.map((p) => p.thumb)}
           onClose={() => setQuoteOpen(false)}
           onSubmit={submitQuote}
         />

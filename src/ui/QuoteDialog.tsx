@@ -7,11 +7,14 @@ import type { Lead } from './quoteDoc';
 export default function QuoteDialog({
   audience,
   total,
+  photos = [],
   onClose,
   onSubmit,
 }: {
   audience: Audience;
   total: string;
+  /** Views captured from the 3D designer; they go on the quote. */
+  photos?: string[];
   onClose: () => void;
   onSubmit: (lead: Lead) => void;
 }) {
@@ -65,6 +68,23 @@ export default function QuoteDialog({
             <span className="field-label">Anything we should know?</span>
             <textarea rows={3} value={lead.notes} onChange={(e) => set({ notes: e.target.value })} />
           </div>
+
+          {photos.length > 0 ? (
+            <div className="field">
+              <span className="field-label">
+                {photos.length === 1 ? 'Your photo' : `Your ${photos.length} photos`} will be included
+              </span>
+              <div className="qd-photos">
+                {photos.map((p, i) => (
+                  <img key={i} src={p} alt={`Captured view ${i + 1}`} />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="field-note" style={{ margin: 0 }}>
+              Tip: close this and use the camera button over the 3D view to add your favourite angles to the quote.
+            </p>
+          )}
 
           {touched && !valid && (
             <div className="issue error" style={{ fontSize: 12 }}>

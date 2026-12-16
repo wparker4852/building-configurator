@@ -100,6 +100,12 @@ export function priceBuilding(cfg: BuildingConfig, catalog: Catalog, geo: Buildi
   // ── Structure, walls and upgrades: straight from the supplier's book ───────
   // The book gives COST. Markup is applied per line to reach the sell price.
   const supplier = getSupplier(cfg.supplierId);
+  // The books price AG panel only. Another siding profile is quoted at the AG
+  // panel price with its upgrade listed as unpriced; the book's vertical-panel
+  // upgrade is for AG panel, so it is not charged on top.
+  const siding = catalog.sidings.find((x) => x.id === cfg.sidingId);
+  const agSiding = !siding || siding.texture === 'ribbed';
+  const verticalAg = agSiding && cfg.sidingOrientation === 'vertical';
   const book = supplier.quote({
     roofBuild: cfg.roofBuild,
     width: cfg.width,
@@ -108,8 +114,8 @@ export function priceBuilding(cfg: BuildingConfig, catalog: Catalog, geo: Buildi
     legHeight: cfg.eaveHeight,
     sidesClosed: cfg.sidesClosed,
     endsClosed: cfg.endsClosed,
-    verticalSides: cfg.sidingOrientation === 'vertical',
-    verticalEnds: cfg.sidingOrientation === 'vertical',
+    verticalSides: verticalAg,
+    verticalEnds: verticalAg,
     pitch: cfg.pitch,
     overhang: cfg.overhang,
     gauge12: cfg.gaugeId === '12ga',
@@ -266,6 +272,10 @@ export function priceBuilding(cfg: BuildingConfig, catalog: Catalog, geo: Buildi
     if (c && c.finish && c.finish !== 'metal') premium.add(`${c.name} (${c.finish}-look) on the ${surface}`);
   }
   for (const p of premium) unpriced.push(`premium finish ${p}`);
+  if (walled && !agSiding && siding) {
+    const label = /siding$/i.test(siding.name) ? siding.name : `${siding.name} siding`;
+    unpriced.push(`${label} (quoted at the AG panel price; the upgrade is not in the book)`);
+  }
 
   // ── Roll-up ────────────────────────────────────────────────────────────────
   const subtotal = round2(lines.reduce((s, l) => s + l.total, 0));

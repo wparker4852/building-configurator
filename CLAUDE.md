@@ -155,6 +155,44 @@ from options; anything the books don't print is priced from the material it take
   1/sq ft is an allowance, not a book figure. Lean-to frame uses the main building's gauge.
 - Not yet: foundation/floor under lean-tos, partition walls (same takeoff, next).
 
+### From the Sensei3D review (2026-12-16)
+
+Compared against Sensei's live builder (buildingdesigner.sensei3d.com, three.js r186). The owner
+and partner picked three items; they are built:
+
+- **Ground realism** (`viewer/Scene.tsx`, `viewer/materials.ts`): stroke-drawn grass tile with a
+  world-space field-scale variation map (`withFieldVariation`, so the 6' tile never repeats
+  visibly), a worn-earth **apron** with an irregular feathered edge around the site
+  (`Apron`, scenery only, not a priced pad; it must sit *below* the pad top, no polygon offset)
+  and ~6,000 instanced **grass tufts** (2,000 on touch devices) thinning with distance. Tuft
+  cards are four single-sided planes with up-facing normals: a double-sided material flips the
+  normal on back faces and draws half the clumps black.
+- **Siding styles**: Siding Style now offers Horizontal / Vertical AG Panel, Board & Batten and
+  Lap (`sidingId`; B&B forces vertical, lap horizontal). Both profiles have real relief
+  (`profileNormal`). New printed finishes **brick** (classic, antique) and **camo** (woodland,
+  timber — generic, not a branded pattern) beside wood and stone; `isPrinted()` in `types.ts` is
+  the one check for "premium print". All are unpriced: a non-AG siding is quoted at the AG panel
+  price, listed as "Not in the price book", and the book's vertical-AG upgrade is not charged.
+- **Photo capture**: the camera button in the viewport toolbar saves the current view (dimension
+  lines and orientation labels hidden — their text is DOM and would not appear), up to 6. They
+  show in a tray, in the quote dialog, as the "Your design" section of the quote document, and
+  as ~320px thumbnails on the stored lead (Admin → Leads). Session only; not in the share link.
+
+**Logged for later, not started** (from the same review):
+
+| Idea | What Sensei does | Notes for us |
+|---|---|---|
+| Sky / horizon setting | Sky photo, panoramic treeline/mountain band, horizon haze, HDR field env | Biggest remaining visual gap. Our ground now meets a plain `Sky`; add a horizon band + fog |
+| Lower default camera | Near eye level, horizon in view | Ours is high and diagrammatic; `DIRECTIONS.iso` |
+| Ghosted frame-only | Panels turn translucent, outline kept | Ours hides the skin entirely |
+| "Underneath" view | Camera preset looking up at roof underside | Cheap: one more preset, customer-facing |
+| AR "View in Your Space" | Places the building via the phone camera | three.js `USDZExporter` (iOS Quick Look) + `GLTFExporter` / `<model-viewer>` (Android) |
+| Starting-building cards | Photo cards: Carports / Garages / Commercial / Barns before designing | Owner said no "building types"; cards could still be presets of options |
+| Popular sizes chips | One-tap common sizes under the canvas | Book sizes only |
+| Location + size pill | State and W×L×H always visible top-centre | We ask state under Tax/Delivery |
+| Compare designs | Side by side from the header | Needs saved designs first |
+| EN / ES | Language toggle | All strings are inline today |
+
 ### Next, roughly in order
 
 1. **Frameout pricing.** Doors/windows are wired; frameouts are not yet charged per opening.
@@ -207,7 +245,7 @@ derived at runtime in `App.tsx` from `catalog.branding.accent` — never put whi
 - The canvas uses `preserveDrawingBuffer` so the quote document can embed the actual render.
 - Admin catalog edits persist to `localStorage` and silently override the shipped catalog. If
   pricing looks wrong, hit **Reset** in the admin header. Overrides from an older `version` are
-  ignored, so bump `catalog.json`'s `version` whenever its shape changes (now 5).
+  ignored, so bump `catalog.json`'s `version` whenever its shape changes (now 6).
 - Canvas-painted textures parse hex by hand — `THREE.Color` converts to linear and paints
   everything too dark.
 - Orientation labels draw over everything (`depthTest: false`) and fade by facing; drawn

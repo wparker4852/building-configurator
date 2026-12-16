@@ -6,14 +6,15 @@
 
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import type { BuildingConfig, Catalog, ColorOption, MaterialOption } from '../core/types';
+import { isPrinted, type BuildingConfig, type Catalog, type ColorOption, type MaterialOption } from '../core/types';
 import type { BuildingGeometry, HoleRect, WallSpec } from '../core/geometry';
 import type { LeanToGeometry, RoofSlab } from '../core/leanTo';
-import { finishTexture, floorTexture, galvalumeTexture, roughnessFor, tiled, tiledNormal } from './materials';
+import { finishTexture, floorTexture, galvalumeTexture, profileNormal, roughnessFor, tiled } from './materials';
 
 /**
- * Colour and normal maps for a panelled surface. Ribbed steel gets the AG rib
- * normal map; a wood- or stone-look colour prints over the same ribs.
+ * Colour and normal maps for a panelled surface. Each profile (AG ribs, board
+ * & batten, lap) carries its own relief; a printed colour (wood, stone, brick,
+ * camo) prints over that same relief.
  */
 function usePanelMaps(
   texture: MaterialOption['texture'],
@@ -23,14 +24,12 @@ function usePanelMaps(
   horizontal: boolean,
 ) {
   return useMemo(() => {
-    const printed = color.finish === 'wood' || color.finish === 'stone';
-    const map = printed
-      ? finishTexture(color.finish as 'wood' | 'stone', color.hex, color.variant, repeatX, repeatY)
+    const map = isPrinted(color)
+      ? finishTexture(color.finish, color.hex, color.variant, repeatX, repeatY)
       : tiled(texture, color.hex, repeatX, repeatY, horizontal);
-    const ribbed = texture === 'ribbed';
-    const normalMap = ribbed ? tiledNormal(horizontal, repeatX, repeatY) : null;
+    const normalMap = profileNormal(texture, horizontal, repeatX, repeatY);
     return { map, normalMap };
-  }, [texture, color.hex, color.finish, color.variant, repeatX, repeatY, horizontal]);
+  }, [texture, color, repeatX, repeatY, horizontal]);
 }
 
 const NORMAL_SCALE = new THREE.Vector2(1.4, 1.4);

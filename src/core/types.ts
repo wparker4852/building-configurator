@@ -277,11 +277,19 @@ export interface ColorOption {
   /** Metalness hint for the renderer, 0..1. */
   metallic?: number;
   /**
-   * Printed finish. Wood- and stone-look panels are premium prints on the same
-   * steel; `variant` picks the grain or stone pattern.
+   * Printed finish. Wood-, stone-, brick- and camo-look panels are premium
+   * prints on the same steel; `variant` picks the pattern.
    */
-  finish?: 'metal' | 'wood' | 'stone';
+  finish?: 'metal' | PrintFinish;
   variant?: string;
+}
+
+/** The printed (non-plain) panel finishes. */
+export type PrintFinish = 'wood' | 'stone' | 'brick' | 'camo';
+
+/** Whether a colour is a premium print rather than plain painted steel. */
+export function isPrinted(c: ColorOption | null | undefined): c is ColorOption & { finish: PrintFinish } {
+  return !!c && !!c.finish && c.finish !== 'metal';
 }
 
 export interface MaterialOption {

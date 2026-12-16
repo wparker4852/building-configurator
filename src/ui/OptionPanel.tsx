@@ -114,6 +114,21 @@ export default function OptionPanel({
 
   const setWall = (w: WallId, kind: WallKind) => update({ exteriorWalls: 'custom', walls: { ...kinds, [w]: kind } });
 
+  // Siding style: AG panel either way (what the books print), or a profile
+  // that runs one way only — board & batten vertical, lap horizontal.
+  const currentSiding = catalog.sidings.find((s) => s.id === cfg.sidingId);
+  const styledSidings = catalog.sidings.filter((s) => s.texture === 'board-batten' || s.texture === 'lap');
+  const sidingStyle = !currentSiding || currentSiding.texture === 'ribbed' ? `ag:${cfg.sidingOrientation}` : currentSiding.id;
+  const setSidingStyle = (value: string) => {
+    if (value.startsWith('ag:')) {
+      const ribbed = currentSiding?.texture === 'ribbed' ? currentSiding : catalog.sidings.find((s) => s.texture === 'ribbed');
+      update({ sidingId: ribbed?.id ?? cfg.sidingId, sidingOrientation: value.slice(3) as PanelOrientation });
+      return;
+    }
+    const s = catalog.sidings.find((x) => x.id === value);
+    if (s) update({ sidingId: s.id, sidingOrientation: s.texture === 'lap' ? 'horizontal' : 'vertical' });
+  };
+
   return (
     <div className="panel">
       {audience === 'internal' && (
@@ -337,14 +352,17 @@ export default function OptionPanel({
         {anyPanelled && (
           <>
             <Field label="Siding Style">
-              <select
-                value={cfg.sidingOrientation}
-                onChange={(e) => update({ sidingOrientation: e.target.value as PanelOrientation })}
-              >
-                <option value="horizontal">Horizontal AG Panel</option>
-                <option value="vertical">Vertical AG Panel</option>
+              <select value={sidingStyle} onChange={(e) => setSidingStyle(e.target.value)}>
+                <option value="ag:horizontal">Horizontal AG Panel</option>
+                <option value="ag:vertical">Vertical AG Panel</option>
+                {styledSidings.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
               </select>
             </Field>
+            {currentSiding && currentSiding.texture !== 'ribbed' && (
+              <div className="field-note">Not in the price book yet — quoted as an upgrade over AG panel.</div>
+            )}
             <ColorPicker
               label="Siding Colors"
               colors={catalog.colors}

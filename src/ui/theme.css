@@ -932,3 +932,55 @@ select.narrow { max-width: 150px; }
 .lt-add { display: flex; flex-direction: column; gap: 6px; }
 .lt-add-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .lt-add-row .btn { width: auto; }
+
+/* ── Captured photos: tray over the 3D view, camera flash, dialog strip ────── */
+.stage-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0.7;
+  pointer-events: none;
+  z-index: 7;
+  animation: stage-flash 180ms ease-out forwards;
+}
+@keyframes stage-flash { to { opacity: 0; } }
+.photo-tray {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 8px;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1.5px solid #000;
+  border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  max-width: calc(100% - 120px);
+}
+.photo-tray-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
+.photo-tray-row { display: flex; gap: 6px; overflow-x: auto; }
+.photo-thumb { position: relative; flex: none; }
+.photo-thumb img { display: block; width: 72px; height: 46px; object-fit: cover; border-radius: 3px; border: 1px solid var(--border); }
+.photo-thumb button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: #000;
+  color: #fff;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0;
+  cursor: pointer;
+}
+.qd-photos { display: flex; gap: 6px; flex-wrap: wrap; }
+.qd-photos img { width: 96px; height: 60px; object-fit: cover; border-radius: 4px; border: 1px solid var(--border); }
+@media (max-width: 760px) {
+  .photo-tray { right: 8px; bottom: 8px; max-width: calc(100% - 70px); }
+  .photo-thumb img { width: 56px; height: 36px; }
+}

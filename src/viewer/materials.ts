@@ -4,7 +4,7 @@
 // with no texture assets and any hex color in the catalog works immediately.
 
 import * as THREE from 'three';
-import type { TextureKind } from '../core/types';
+import type { PrintFinish, TextureKind } from '../core/types';
 
 const cache = new Map<string, THREE.Texture>();
 
@@ -214,18 +214,148 @@ function drawStone(ctx: CanvasRenderingContext2D, w: number, h: number, hex: str
   }
 }
 
-/** A cached, repeating texture for a wood- or stone-look print. */
-export function finishTexture(finish: 'wood' | 'stone', hex: string, variant: string | undefined, repeatX: number, repeatY: number): THREE.Texture {
+/**
+ * Running-bond brick. A tile is 14 courses of 5 bricks, which at the usual 3'
+ * panel tile is close to modular brick (8" × 2¼" with ⅜" joints). Bricks are
+ * placed with wrap-around so the tile repeats without a seam.
+ */
+function drawBrick(ctx: CanvasRenderingContext2D, w: number, h: number, hex: string, variant = 'classic') {
+  const { r, g, b } = rgb(hex);
+  const rng = seeded(variant === 'antique' ? 21 : 17);
+  const antique = variant === 'antique';
+  ctx.fillStyle = antique ? css(196, 190, 178) : css(178, 172, 162);
+  ctx.fillRect(0, 0, w, h);
+  const courses = 14;
+  const perRow = 5;
+  const ch = h / courses;
+  const bw = w / perRow;
+  const joint = Math.max(1, ch * 0.14);
+  for (let row = 0; row < courses; row++) {
+    const shift = row % 2 ? bw / 2 : 0;
+    for (let i = -1; i < perRow; i++) {
+      const n = row * 11 + i + 1;
+      const v = (rng(n) - 0.5) * (antique ? 70 : 40);
+      const warm = (rng(n + 300) - 0.5) * 18;
+      const x = i * bw + shift;
+      const y = row * ch;
+      const br = r + v + warm;
+      const bg = g + v * 0.8;
+      const bb = b + v * 0.7 - warm * 0.5;
+      const grad = ctx.createLinearGradient(0, y, 0, y + ch);
+      grad.addColorStop(0, css(br + 14, bg + 12, bb + 10));
+      grad.addColorStop(0.5, css(br, bg, bb));
+      grad.addColorStop(1, css(br - 22, bg - 20, bb - 18));
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + joint / 2, y + joint / 2, bw - joint, ch - joint);
+      // Antique brick: some faces carry old mortar wash or soot.
+      if (antique && rng(n + 600) > 0.72) {
+        ctx.fillStyle = rng(n + 700) > 0.5 ? 'rgba(235,228,214,0.28)' : 'rgba(40,30,25,0.22)';
+        ctx.fillRect(x + joint / 2, y + joint / 2, (bw - joint) * (0.4 + rng(n + 800) * 0.6), ch - joint);
+      }
+    }
+  }
+  // Speckle so large walls do not look printed.
+  for (let i = 0; i < w * h * 0.02; i++) {
+    const v = rng(i + 5000) > 0.5 ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.08)';
+    ctx.fillStyle = v;
+    ctx.fillRect(rng(i + 9000) * w, rng(i + 13000) * h, 1, 1);
+  }
+}
+
+/** Draw `fn` at (x, y) and at every wrapped copy, so blobs cross tile edges seamlessly. */
+function wrapped(w: number, h: number, x: number, y: number, fn: (x: number, y: number) => void) {
+  for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) fn(x + dx, y + dy);
+}
+
+function blob(ctx: CanvasRenderingContext2D, rng: (n: number) => number, seed: number, x: number, y: number, size: number, stretch: number) {
+  const pts = 9;
+  ctx.beginPath();
+  for (let k = 0; k <= pts; k++) {
+    const a = (k / pts) * Math.PI * 2;
+    const rad = size * (0.6 + rng(seed + k) * 0.6);
+    const px = x + Math.cos(a) * rad * stretch;
+    const py = y + Math.sin(a) * rad;
+    if (k === 0) ctx.moveTo(px, py);
+    else ctx.quadraticCurveTo(x + Math.cos(a - 0.35) * rad * 1.2 * stretch, y + Math.sin(a - 0.35) * rad * 1.2, px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/**
+ * Generic camouflage prints. Woodland is the classic four-colour blotch;
+ * timber is bark and leaves. Neither copies a branded pattern.
+ */
+function drawCamo(ctx: CanvasRenderingContext2D, w: number, h: number, hex: string, variant = 'woodland') {
+  const { r, g, b } = rgb(hex);
+  const rng = seeded(variant === 'timber' ? 33 : 29);
+  ctx.fillStyle = hex;
+  ctx.fillRect(0, 0, w, h);
+  if (variant === 'timber') {
+    // Vertical bark: long streaks of light and dark.
+    for (let i = 0; i < 70; i++) {
+      const x = rng(i) * w;
+      const v = (rng(i + 100) - 0.5) * 70;
+      ctx.fillStyle = css(r + v, g + v * 0.9, b + v * 0.8, 0.55);
+      ctx.fillRect(x, 0, 1 + rng(i + 200) * 4, h);
+    }
+    // Leaves and twigs in greens, browns and greys, wrapped at the edges.
+    const leafColors = [css(r - 40, g - 30, b - 30), css(88, 92, 58), css(120, 108, 80), css(60, 54, 44), css(150, 140, 118)];
+    for (let i = 0; i < 160; i++) {
+      const x = rng(i + 400) * w;
+      const y = rng(i + 500) * h;
+      const len = w * (0.03 + rng(i + 600) * 0.05);
+      const rot = rng(i + 700) * Math.PI;
+      ctx.fillStyle = leafColors[i % leafColors.length];
+      wrapped(w, h, x, y, (px, py) => {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, len, len * 0.38, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
+    }
+    return;
+  }
+  const layers = [
+    { c: css(r - 35, g - 25, b - 30), n: 14, s: 0.11 },
+    { c: css(r + 30, g + 10, b - 15), n: 12, s: 0.09 },
+    { c: css(48, 40, 30), n: 12, s: 0.07 },
+    { c: css(26, 26, 22), n: 10, s: 0.05 },
+  ];
+  layers.forEach((L, li) => {
+    ctx.fillStyle = L.c;
+    for (let i = 0; i < L.n; i++) {
+      const seed = li * 1000 + i * 20;
+      const x = rng(seed) * w;
+      const y = rng(seed + 1) * h;
+      const size = w * L.s * (0.7 + rng(seed + 2) * 0.6);
+      const stretch = 1.2 + rng(seed + 3) * 0.8;
+      wrapped(w, h, x, y, (px, py) => blob(ctx, rng, seed + 5, px, py, size, stretch));
+    }
+  });
+}
+
+function drawPrint(ctx: CanvasRenderingContext2D, w: number, h: number, finish: string, hex: string, variant?: string) {
+  if (finish === 'wood') drawWood(ctx, w, h, hex, variant);
+  else if (finish === 'stone') drawStone(ctx, w, h, hex, variant);
+  else if (finish === 'brick') drawBrick(ctx, w, h, hex, variant);
+  else drawCamo(ctx, w, h, hex, variant);
+}
+
+/** A cached, repeating texture for a printed finish (wood, stone, brick, camo). */
+export function finishTexture(finish: PrintFinish, hex: string, variant: string | undefined, repeatX: number, repeatY: number): THREE.Texture {
   const key = `finish:${finish}:${variant}:${hex}`;
   let base = cache.get(key);
   if (!base) {
-    const size = 256;
+    const size = finish === 'brick' ? 512 : 256;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d')!;
-    if (finish === 'wood') drawWood(ctx, size, size, hex, variant);
-    else drawStone(ctx, size, size, hex, variant);
+    drawPrint(ctx, size, size, finish, hex, variant);
     base = new THREE.CanvasTexture(canvas);
     base.wrapS = THREE.RepeatWrapping;
     base.wrapT = THREE.RepeatWrapping;
@@ -250,8 +380,7 @@ export function swatchDataUrl(hex: string, finish?: string, variant?: string): s
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  if (finish === 'wood') drawWood(ctx, w, h, hex, variant);
-  else if (finish === 'stone') drawStone(ctx, w, h, hex, variant);
+  if (finish && finish !== 'metal') drawPrint(ctx, w, h, finish, hex, variant);
   else {
     // Three ribs lit from the upper left, the way the partner's chart shows them.
     ctx.fillStyle = hex;
@@ -274,35 +403,105 @@ export function swatchDataUrl(hex: string, finish?: string, variant?: string): s
 }
 const swatchCache = new Map<string, string>();
 
-function drawBoardBatten(ctx: CanvasRenderingContext2D, size: number, hex: string) {
-  ctx.fillStyle = hex;
-  ctx.fillRect(0, 0, size, size);
-  const boards = 3;
-  const step = size / boards;
-  for (let i = 0; i < boards; i++) {
-    const p = i * step;
-    const w = Math.max(6, step * 0.12);
-    ctx.fillStyle = shade(hex, -0.13);
-    ctx.fillRect(p, 0, w, size);
-    ctx.fillStyle = shade(hex, 0.12);
-    ctx.fillRect(p + w, 0, w * 0.45, size);
+// ── Board & batten and lap profiles ──────────────────────────────────────────
+// Like the AG profile, each is walked once and shared by the colour and
+// normal maps. Board & batten: three battens per 4' tile (16" OC), each a
+// raised strip with two short flanks. Lap: four courses per tile; each board
+// is wedge-shaped, so its face tips slightly down, and its butt edge casts a
+// shadow line on the course below.
+
+const BATTENS = 3;
+const LAP_COURSES = 4;
+
+/** Per column: colour lift and slope (-1 left flank … +1 right flank). */
+function walkBattens(size: number, paint: (p: number, lift: number, slope: number) => void) {
+  const step = size / BATTENS;
+  const crown = Math.max(4, Math.round(step * 0.07));
+  const flank = Math.max(2, Math.round(step * 0.025));
+  for (let i = 0; i < BATTENS; i++) {
+    const mid = Math.round(i * step + step / 2);
+    for (let k = 0; k < flank; k++) {
+      paint(mid - crown / 2 - flank + k, -0.06, -1);
+      paint(mid + crown / 2 + k, -0.1, 1);
+    }
+    for (let k = 0; k < crown; k++) paint(mid - crown / 2 + k, 0.05, 0);
   }
 }
 
-function drawLap(ctx: CanvasRenderingContext2D, size: number, hex: string) {
+/** Per row (0 = top of the tile): colour lift and how far the surface faces down (0..1). */
+function walkLap(size: number, paint: (row: number, lift: number, down: number) => void) {
+  const step = size / LAP_COURSES;
+  const butt = Math.max(2, Math.round(step * 0.06));
+  for (let c = 0; c < LAP_COURSES; c++) {
+    const top = Math.round(c * step);
+    for (let k = 0; k < step; k++) {
+      const row = top + k;
+      const t = k / step;
+      if (k >= step - butt) paint(row, -0.2, 1);
+      else paint(row, t < 0.12 ? -0.14 * (1 - t / 0.12) : 0.02 - t * 0.04, 0.18);
+    }
+  }
+}
+
+function drawBoardBatten(ctx: CanvasRenderingContext2D, size: number, hex: string) {
   ctx.fillStyle = hex;
   ctx.fillRect(0, 0, size, size);
-  const courses = 4;
-  const step = size / courses;
-  for (let i = 0; i < courses; i++) {
-    const y = i * step;
-    const grad = ctx.createLinearGradient(0, y, 0, y + step);
-    grad.addColorStop(0, shade(hex, -0.12));
-    grad.addColorStop(0.18, shade(hex, 0.04));
-    grad.addColorStop(1, shade(hex, -0.02));
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, y, size, step);
+  walkBattens(size, (p, lift) => {
+    ctx.fillStyle = shade(hex, lift);
+    ctx.fillRect(Math.round(p), 0, 1, size);
+  });
+}
+
+function drawLap(ctx: CanvasRenderingContext2D, size: number, hex: string) {
+  walkLap(size, (row, lift) => {
+    ctx.fillStyle = shade(hex, lift);
+    ctx.fillRect(0, row, size, 1);
+  });
+}
+
+/** Tangent-space normal map for lap or board & batten siding. */
+function profileNormalMap(kind: 'lap' | 'board-batten'): THREE.Texture {
+  const key = `normal:${kind}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgb(128,128,255)';
+  ctx.fillRect(0, 0, size, size);
+  if (kind === 'board-batten') {
+    walkBattens(size, (p, _lift, slope) => {
+      ctx.fillStyle = `rgb(${128 + slope * 95},128,${255 - Math.abs(slope) * 70})`;
+      ctx.fillRect(Math.round(p), 0, 1, size);
+    });
+  } else {
+    // Canvas rows run top-down; facing down is a negative green (V points up).
+    walkLap(size, (row, _lift, down) => {
+      ctx.fillStyle = `rgb(128,${128 - down * 100},${255 - down * 80})`;
+      ctx.fillRect(0, row, size, 1);
+    });
   }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  cache.set(key, tex);
+  return tex;
+}
+
+/**
+ * The relief for a siding or roofing profile, repeat-adjusted; null for
+ * profiles drawn flat (smooth panel, shingle).
+ */
+export function profileNormal(kind: TextureKind, horizontal: boolean, repeatX: number, repeatY: number): THREE.Texture | null {
+  if (kind === 'ribbed') return tiledNormal(horizontal, repeatX, repeatY);
+  if (kind !== 'lap' && kind !== 'board-batten') return null;
+  const tex = profileNormalMap(kind).clone();
+  tex.needsUpdate = true;
+  tex.repeat.set(Math.max(0.01, repeatX), Math.max(0.01, repeatY));
+  return tex;
 }
 
 function drawShingle(ctx: CanvasRenderingContext2D, size: number, hex: string) {
@@ -381,31 +580,189 @@ export function tiled(kind: TextureKind, hex: string, repeatX: number, repeatY: 
   return tex;
 }
 
-/** Ground texture: mown grass with a subtle mottle. */
+/**
+ * Ground texture: field grass seen from standing height. Thousands of short
+ * blade strokes in mixed greens with a little dry straw, over a darker base so
+ * gaps read as depth. One tile is about 6'; `groundMacroTexture` breaks up the
+ * repeat at field scale.
+ */
 export function groundTexture(): THREE.Texture {
   const key = 'ground';
   const hit = cache.get(key);
   if (hit) return hit;
 
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#7d9460';
+  const rng = seeded(42);
+  ctx.fillStyle = '#4f6236';
   ctx.fillRect(0, 0, size, size);
-  for (let i = 0; i < 2600; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const l = Math.random() * 0.1 - 0.05;
-    ctx.fillStyle = shade('#7d9460', l);
-    ctx.fillRect(x, y, 2 + Math.random() * 3, 1 + Math.random() * 2);
+  const greens = [
+    [96, 122, 62], [110, 138, 70], [84, 108, 54], [122, 146, 78], [72, 94, 46], [138, 150, 88],
+  ];
+  for (let i = 0; i < 26000; i++) {
+    const straw = rng(i + 77000) > 0.94;
+    const [r0, g0, b0] = straw ? [168, 158, 104] : greens[Math.floor(rng(i) * greens.length)];
+    const v = (rng(i + 1) - 0.5) * 22;
+    const x = rng(i + 2) * size;
+    const y = rng(i + 3) * size;
+    const len = 3 + rng(i + 4) * 7;
+    const ang = -Math.PI / 2 + (rng(i + 5) - 0.5) * 1.4;
+    ctx.strokeStyle = css(r0 + v, g0 + v, b0 + v * 0.6, 0.9);
+    ctx.lineWidth = 0.8 + rng(i + 6) * 0.9;
+    wrapped(size, size, x, y, (px, py) => {
+      if (px < -12 || px > size + 12 || py < -12 || py > size + 12) return;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + Math.cos(ang) * len, py + Math.sin(ang) * len);
+      ctx.stroke();
+    });
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.repeat.set(40, 40);
+  tex.anisotropy = 8;
+  cache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Low-frequency light/dark and green/dry patches, sampled at field scale (one
+ * tile ≈ 120') and multiplied over the grass so its repeat never shows.
+ * Neutral grey (128) means "no change".
+ */
+export function groundMacroTexture(): THREE.Texture {
+  const key = 'ground-macro';
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rng = seeded(8);
+  ctx.fillStyle = 'rgb(128,128,128)';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 70; i++) {
+    const x = rng(i) * size;
+    const y = rng(i + 100) * size;
+    const rad = 14 + rng(i + 200) * 46;
+    const dry = rng(i + 300) > 0.7;
+    const v = (rng(i + 400) - 0.5) * 50;
+    const color = dry ? `rgba(${150 + v},${140 + v},${105 + v},0.32)` : `rgba(${128 + v},${128 + v},${128 + v},0.4)`;
+    wrapped(size, size, x, y, (px, py) => {
+      const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
+      g.addColorStop(0, color);
+      g.addColorStop(1, 'rgba(128,128,128,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  cache.set(key, tex);
+  return tex;
+}
+
+/** A clump of grass blades on a transparent card, for the instanced tufts. */
+export function grassTuftTexture(): THREE.Texture {
+  const key = 'grass-tuft';
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const w = 128;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const rng = seeded(5);
+  for (let i = 0; i < 34; i++) {
+    const x0 = w / 2 + (rng(i) - 0.5) * w * 0.55;
+    const tall = h * (0.45 + rng(i + 50) * 0.5);
+    const lean = (rng(i + 100) - 0.5) * w * 0.6;
+    const v = (rng(i + 150) - 0.5) * 40;
+    const straw = rng(i + 200) > 0.85;
+    const base = straw ? [150, 142, 92] : [78, 104, 48];
+    const tip = straw ? [190, 178, 120] : [130, 156, 82];
+    const grad = ctx.createLinearGradient(0, h, 0, h - tall);
+    grad.addColorStop(0, css(base[0] + v * 0.5, base[1] + v * 0.5, base[2]));
+    grad.addColorStop(1, css(tip[0] + v, tip[1] + v, tip[2] + v * 0.5));
+    ctx.fillStyle = grad;
+    const bw = 1.6 + rng(i + 250) * 2;
+    ctx.beginPath();
+    ctx.moveTo(x0 - bw, h);
+    ctx.quadraticCurveTo(x0 + lean * 0.3, h - tall * 0.6, x0 + lean, h - tall);
+    ctx.quadraticCurveTo(x0 + lean * 0.3 + bw * 0.5, h - tall * 0.6, x0 + bw, h);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cache.set(key, tex);
+  return tex;
+}
+
+/**
+ * The worn patch of earth around a building site: compacted dirt with
+ * scattered stones, fading into the grass along an irregular edge. One
+ * non-repeating texture covering `w` × `l` feet; the inner `w - 2·feather` ×
+ * `l - 2·feather` is solid.
+ */
+export function apronTexture(w: number, l: number, feather: number): THREE.Texture {
+  const key = `apron:${w.toFixed(1)}:${l.toFixed(1)}:${feather}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const pxPerFt = Math.min(10, 1400 / Math.max(w, l));
+  const cw = Math.max(64, Math.round(w * pxPerFt));
+  const ch = Math.max(64, Math.round(l * pxPerFt));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d')!;
+  const rng = seeded(Math.round(w * 7 + l * 13));
+  ctx.fillStyle = '#8a7a62';
+  ctx.fillRect(0, 0, cw, ch);
+  // Mottled earth, then tyre-worn darker patches, then stones.
+  for (let i = 0; i < (cw * ch) / 900; i++) {
+    const v = (rng(i) - 0.5) * 36;
+    const rad = pxPerFt * (0.8 + rng(i + 1) * 3);
+    ctx.fillStyle = css(138 + v, 122 + v, 98 + v * 0.8, 0.3);
+    ctx.beginPath();
+    ctx.arc(rng(i + 2) * cw, rng(i + 3) * ch, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < (cw * ch) / 40; i++) {
+    const v = 80 + rng(i + 9000) * 110;
+    ctx.fillStyle = css(v, v * 0.95, v * 0.86, 0.8);
+    const s = 0.6 + rng(i + 9100) * 1.6;
+    ctx.fillRect(rng(i + 9200) * cw, rng(i + 9300) * ch, s, s);
+  }
+  // Irregular feathered edge: distance inside the rectangle, wobbled by a few
+  // octaves of sine noise, mapped through a smoothstep across the feather band.
+  const img = ctx.getImageData(0, 0, cw, ch);
+  const phase = [rng(1) * 6.28, rng(2) * 6.28, rng(3) * 6.28, rng(4) * 6.28];
+  for (let y = 0; y < ch; y++) {
+    const fy = y / pxPerFt;
+    for (let x = 0; x < cw; x++) {
+      const fx = x / pxPerFt;
+      const inside = Math.min(fx, w - fx, fy, l - fy);
+      const s = fx + fy * 1.31;
+      const wobble =
+        Math.sin(s * 0.21 + phase[0]) * 0.9 + Math.sin(s * 0.53 + phase[1]) * 0.5 +
+        Math.sin((fx - fy) * 0.9 + phase[2]) * 0.3 + Math.sin(fx * 1.7 + fy * 2.3 + phase[3]) * 0.18;
+      const t = THREE.MathUtils.clamp((inside + wobble * feather * 0.35) / feather, 0, 1);
+      const a = t * t * (3 - 2 * t);
+      img.data[(y * cw + x) * 4 + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   cache.set(key, tex);
   return tex;
 }

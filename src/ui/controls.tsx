@@ -1,7 +1,7 @@
 // Small presentational controls shared by the configurator and admin screens.
 
 import { useId, useState, type ReactNode } from 'react';
-import type { ColorOption } from '../core/types';
+import { isPrinted, type ColorOption } from '../core/types';
 import { swatchDataUrl } from '../viewer/materials';
 
 export function Section({
@@ -135,8 +135,8 @@ export function Swatches({
       </div>
       <div className="swatches">
         {colors.map((c) => {
-          // Wood- and stone-look prints are premium even before a book prices them.
-          const printed = c.finish === 'wood' || c.finish === 'stone';
+          // Printed finishes are premium even before a book prices them.
+          const printed = isPrinted(c);
           const premium = printed || c.upchargePerSqFt > 0;
           return (
             <button
@@ -344,7 +344,7 @@ export function ColorPicker({
 }) {
   const [open, setOpen] = useState(false);
   const current = colors.find((c) => c.id === value);
-  const printed = current && (current.finish === 'wood' || current.finish === 'stone');
+  const printed = isPrinted(current);
   return (
     <div className="color-picker">
       <button className="cp-button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "branding": {
     "productName": "3D Building Designer",
     "companyName": "Walker Buildings",
@@ -610,6 +610,42 @@
       "metallic": 0.12,
       "finish": "stone",
       "variant": "smoke"
+    },
+    {
+      "id": "classic-brick",
+      "name": "Classic Brick",
+      "hex": "#8e3f2e",
+      "upchargePerSqFt": 0,
+      "metallic": 0.1,
+      "finish": "brick",
+      "variant": "classic"
+    },
+    {
+      "id": "antique-brick",
+      "name": "Antique Brick",
+      "hex": "#a77a62",
+      "upchargePerSqFt": 0,
+      "metallic": 0.1,
+      "finish": "brick",
+      "variant": "antique"
+    },
+    {
+      "id": "woodland-camo",
+      "name": "Woodland Camo",
+      "hex": "#5f6440",
+      "upchargePerSqFt": 0,
+      "metallic": 0.08,
+      "finish": "camo",
+      "variant": "woodland"
+    },
+    {
+      "id": "timber-camo",
+      "name": "Timber Camo",
+      "hex": "#7a6a50",
+      "upchargePerSqFt": 0,
+      "metallic": 0.08,
+      "finish": "camo",
+      "variant": "timber"
     }
   ],
   "openingTypes": [
