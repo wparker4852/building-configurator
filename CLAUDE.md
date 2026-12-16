@@ -178,10 +178,69 @@ and partner picked three items; they are built:
   show in a tray, in the quote dialog, as the "Your design" section of the quote document, and
   as ~320px thumbnails on the stored lead (Admin → Leads). Session only; not in the share link.
 
-**Distant scenery** (`viewer/Backdrop.tsx`, 2026-12-16; this replaces drei's `Sky`). Layers → Setting
-offers *Lake & mountains*, *City skyline*, or *Lake, mountains & city*. The choice is a per-viewer
-preference kept in `localStorage` (`bc.setting.v1`) and is not part of the share link.
-`siteLayout()` places everything:
+**Photo scenery** (2026-12-16, same day). The default setting is a real panorama. Layers →
+Setting offers four sites: *Mountain valley* (`alps_field`), *Lakeside* (`resting_place`),
+*City edge* (`green_point_park`) and *Woodland* (`lilienstein`). A fifth choice, *Drawn landscape*,
+is the procedural scenery described below. The choice is kept per viewer in `localStorage`
+(`bc.scenery.v2`).
+
+All assets are Poly Haven, CC0. They are prepared by `scripts/scenery/` and committed in
+`public/scenery/`; nothing is fetched from Poly Haven at runtime. Per site the app loads:
+
+- a 1k `.hdr` for lighting and reflections, at about 1.6 MB;
+- the panorama as a JPEG: 4096 px on desktop, 2048 px on phones;
+- the scanned ground surfaces and the tree impostors.
+
+A visitor downloads about 5–6 MB on desktop and about 4 MB on a phone, after the first frame.
+Until the assets arrive, or if they fail, the site's `fallback` drawn scenery shows instead.
+
+How the photo scenery works:
+
+- **Backdrop** (`PhotoBackdrop.tsx`): three's `GroundedSkybox`, so the photo's field runs out
+  with perspective.
+  - It projects from `PHOTO_EYE` = 14', not the real 5.5'. Seen from orbit height, the
+    real 5.5' smeared the distant field into a wall.
+  - The panorama is already a display image. Its shader applies the exact inverse of three's
+    ACES curve (`INVERSE_ACES_GLSL` in `photoScenery.ts`), so tone mapping returns it unchanged,
+    with or without the effects pass. The drawn sky uses the same inverse.
+  - The fog colour is inverted on the CPU (`inverseAces`) when the effects pass is on. That
+    pass tone-maps after the fog is applied; the plain renderer applies fog after tone
+    mapping.
+- **Orientation**: `orient()` turns each panorama so its sun (found by `fetch.mjs`) sits
+  `SUN_OFFSET` round from the opening camera, on the `sunSide` that puts the photo's best view
+  behind the building.
+  - The directional light comes from that same direction.
+  - To check a new site, add `?debugSun`: it draws a red ball where the light comes from, and
+    the ball should sit on the photo's sun. Look up from the inside view with Frame only on.
+- **Lawn**: scanned `leafy_grass` on a disc of radius `max(1000, radius*14)` that fades into the
+  photo ground.
+  - Its colour is tinted to the photo's field just below the horizon (`ground` in the
+    manifest). `green_point_park` pins it by eye because its near field is in shade.
+  - The tinted colour is scaled by `lawnAlbedo(clarity)`, because the lit lawn should match the
+    photo's colour, not its unlit albedo.
+  - The lawn, apron and tufts use `MeshPhysicalMaterial` with `specularIntensity: 0`. A
+    specular lawn mirrored the sky at grazing angles and washed out toward the sun.
+- **Trees**: two Poly Haven models are too heavy to ship (66–97 MB, millions of triangles).
+  - `bake-trees.mjs` renders each from 8 bearings into one strip of about 0.3 MB.
+  - `ImpostorKind` shows the frame nearest the view, turning about the vertical only.
+  - The trees stand just past the camera's reach. In photo mode the orbit limit drops to
+    `radius * 3`.
+- **Light**: `clarity` (from the sun's peak in the HDR) scales sun strength, shadow darkness and
+  environment strength. The HDR already carries the sun in its fill, so both stay modest.
+- **Pads and apron** use scanned gravel, concrete, asphalt and dirt (`useSurface`), tinted to
+  average to the catalog colour.
+
+The effects pass is pinned at `@react-three/postprocessing` 3.2.2 and `postprocessing` 6.39.6,
+taken from `v2`. It renders N8AO ambient occlusion with MSAA, then ACES. It runs on desktop
+only (`HIGH_QUALITY`), and is off with `?fx=off` or while head tracking is on.
+
+- `N8AO`'s own gamma step must stay off, or the image washes out.
+- Capture renders through the composer (`Capture`'s `composer` ref), so quote photos match the
+  screen.
+
+**Drawn scenery** (`viewer/Backdrop.tsx`): the fallback and the *Drawn landscape* choice.
+`siteLayout()` places everything (with a photo it is used only for the drive and tuft
+avoidance):
 
 - **Trees and lake** start outside the camera's max orbit (`radius * 4.3`), so the camera can
   never pass through them.
@@ -192,9 +251,9 @@ preference kept in `localStorage` (`bc.setting.v1`) and is not part of the share
 
 How the pieces are built:
 
-- **Sky**: a shader dome that follows the camera, with fbm clouds and a sun glow. It writes sRGB
-  directly, with no tone mapping, so its horizon band equals the fog colour `HAZE` exactly. Do
-  not tone-map it, or a seam appears where the ground meets the sky.
+- **Sky**: a shader dome that follows the camera, with fbm clouds and a sun glow. It is worked
+  out in display colour, then passed through the inverse ACES curve, so its horizon band shows
+  exactly the fog colour `HAZE` on screen.
 - **Ranges**: polar heightfields with colour, snow and shading baked per vertex. Shading uses
   `RELIEF`, a low side light rather than the sun, because the sun sits behind the camera and
   would flatten them. Each vertex carries a `haze` attribute that replaces the fog factor
@@ -212,7 +271,7 @@ The default `iso` camera was lowered (y 0.62 → 0.34) so the horizon is in the 
 
 | Idea | What Sensei does | Notes for us |
 |---|---|---|
-| Sky photo / HDR environment | Sky photo, HDR field env lighting the metal | We have a procedural sky and distant scenery now (above). The remaining gap is image-based lighting on the panels. The `v2` lighting branch is the place for it |
+| Path-traced quote photos | (not Sensei; our idea) | Render captured photos with `three-gpu-pathtracer` for true bounce light: about 10–30 s per photo, with the live view unchanged. Item 6 of the realism plan, not started |
 | Eye-level camera | Near eye level | `iso` was lowered to y 0.34. Going further would crop tall buildings |
 | Ghosted frame-only | Panels turn translucent, outline kept | Ours hides the skin entirely |
 | "Underneath" view | Camera preset looking up at roof underside | Cheap: one more preset, customer-facing |
@@ -271,7 +330,13 @@ derived at runtime in `App.tsx` from `catalog.branding.accent` — never put whi
 - **React is pinned to `~19.2`.** `@react-three/fiber@9` declares `peer react ">=19 <19.3"`, so a
   floating `^19` resolves to 19.3+ and `npm install` fails with ERESOLVE.
 - **The branch is `master`**, not `main`.
-- Textures are drawn on a canvas at runtime — no image assets, any hex color works.
+- Panel and print textures are drawn on a canvas at runtime, so any hex colour works. The only
+  image assets are the photo scenery in `public/scenery/`; to change it, rerun the scripts in
+  `scripts/scenery/`. Use `npm install --no-save playwright sharp` in one command: a separate
+  `--no-save` install removes the other.
+- The `v2` branch (lighting effects) is superseded: its effects pass, soft shadows and the N8AO
+  gamma fix are folded into master. Its studio-softbox reflections and contact shadows were not
+  taken, because the photo HDR now does the reflections.
 - The canvas uses `preserveDrawingBuffer` so the quote document can embed the actual render.
 - Admin catalog edits persist to `localStorage` and silently override the shipped catalog. If
   pricing looks wrong, hit **Reset** in the admin header. Overrides from an older `version` are

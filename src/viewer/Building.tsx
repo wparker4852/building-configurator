@@ -10,6 +10,7 @@ import { isPrinted, type BuildingConfig, type Catalog, type ColorOption, type Ma
 import type { BuildingGeometry, HoleRect, WallSpec } from '../core/geometry';
 import type { LeanToGeometry, RoofSlab } from '../core/leanTo';
 import { finishTexture, floorTexture, galvalumeTexture, profileNormal, roughnessFor, tiled } from './materials';
+import { tintToward, useSurface } from './photoScenery';
 
 /**
  * Colour and normal maps for a panelled surface. Each profile (AG ribs, board
@@ -806,12 +807,34 @@ function Floor({ cfg, catalog }: { cfg: BuildingConfig; catalog: Catalog }) {
     tex.repeat.set(w / tile, l / tile);
     return tex;
   }, [kind, floor?.hex, w, l]);
+  // A scanned surface replaces the drawn one once it loads, tinted so it
+  // averages to the catalog colour. Wood decking stays drawn.
+  const scan = useSurface(kind && kind !== 'wood' ? kind : null);
+  const scanned = useMemo(() => {
+    if (!scan || !floor) return null;
+    const tiled = (t: THREE.Texture) => {
+      const c = t.clone();
+      c.repeat.set(w / 6, l / 6);
+      c.needsUpdate = true;
+      return c;
+    };
+    return {
+      map: tiled(scan.map),
+      normalMap: tiled(scan.normalMap),
+      roughnessMap: tiled(scan.roughnessMap),
+      color: tintToward(scan.average, floor.hex),
+    };
+  }, [scan, floor?.hex, w, l]);
   if (!floor || floor.thickness <= 0) return null;
   const rough = kind === 'concrete' ? 0.82 : kind === 'wood' ? 0.75 : 0.97;
   return (
     <mesh position={[0, -floor.thickness / 2 + 0.01, 0]} receiveShadow>
       <boxGeometry args={[w, floor.thickness, l]} />
-      <meshStandardMaterial map={map} color={map ? '#ffffff' : floor.hex} roughness={rough} metalness={0.02} />
+      {scanned ? (
+        <meshStandardMaterial key="scan" {...scanned} roughness={1} metalness={0} />
+      ) : (
+        <meshStandardMaterial key="drawn" map={map} color={map ? '#ffffff' : floor.hex} roughness={rough} metalness={0.02} />
+      )}
     </mesh>
   );
 }

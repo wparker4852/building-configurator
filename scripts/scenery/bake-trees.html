@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Tree impostor bake</title>
+  </head>
+  <body style="margin: 0; background: #444">
+    <script type="module">
+      // Renders a tree model from FRAMES bearings into one strip with a
+      // transparent background. Frame k looks at the tree from bearing
+      // k / FRAMES * 2π (x = cos, z = sin), which is what the impostor shader
+      // in src/viewer/Trees.tsx assumes. Lit softly from the viewer's side so
+      // every frame reads the same in any scene.
+      import * as THREE from 'three';
+      import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+      import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+      window.bake = async (id, frames, frameW) => {
+        const gltf = await new GLTFLoader().loadAsync(`/node_modules/.cache/scenery/trees/${id}/${id}.gltf`);
+        const tree = gltf.scene;
+        tree.traverse((o) => {
+          if (o.isMesh) {
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) {
+              if (m.alphaTest === 0 && (m.transparent || m.map?.format === THREE.RGBAFormat)) m.alphaTest = 0.5;
+              m.transparent = false;
+              m.side = THREE.DoubleSide;
+            }
+          }
+        });
+        const box = new THREE.Box3().setFromObject(tree);
+        const c = box.getCenter(new THREE.Vector3());
+        tree.position.set(-c.x, -box.min.y, -c.z);
+        const size = box.getSize(new THREE.Vector3());
+        const halfW = Math.max(size.x, size.z) / 2 * 1.04;
+        const H = size.y * 1.02;
+        const frameH = Math.round((frameW * H) / (halfW * 2) / 4) * 4;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+        renderer.setPixelRatio(1);
+        renderer.setSize(frameW * frames, frameH);
+        renderer.setClearColor(0x000000, 0);
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.setScissorTest(true);
+        document.body.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        scene.add(tree);
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        scene.environmentIntensity = 0.55;
+        scene.add(new THREE.HemisphereLight('#dfe9f5', '#4a4a3a', 0.8));
+        const key = new THREE.DirectionalLight('#fff6e8', 2.2);
+        scene.add(key);
+        scene.add(key.target);
+
+        const cam = new THREE.OrthographicCamera(-halfW, halfW, H, 0, 0.1, halfW * 10);
+        for (let k = 0; k < frames; k++) {
+          const a = (k / frames) * Math.PI * 2;
+          cam.position.set(Math.cos(a) * halfW * 4, 0, Math.sin(a) * halfW * 4);
+          cam.lookAt(0, 0, 0);
+          cam.updateMatrixWorld();
+          // Key light from above and a little to the viewer's left.
+          const left = new THREE.Vector3(Math.sin(a), 0, -Math.cos(a)).multiplyScalar(-0.6);
+          key.position.set(Math.cos(a), 1.3, Math.sin(a)).add(left).multiplyScalar(halfW * 6);
+          renderer.setViewport(k * frameW, 0, frameW, frameH);
+          renderer.setScissor(k * frameW, 0, frameW, frameH);
+          renderer.render(scene, cam);
+        }
+        return { url: renderer.domElement.toDataURL('image/png'), frameW, frameH, aspect: (halfW * 2) / H, height: size.y };
+      };
+      window.ready = true;
+    </script>
+  </body>
+</html>

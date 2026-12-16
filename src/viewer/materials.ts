@@ -768,6 +768,32 @@ export function apronTexture(w: number, l: number, feather: number): THREE.Textu
 }
 
 /**
+ * The apron's ragged edge alone, as a greyscale mask (alphaMap reads green),
+ * for laying a scanned dirt texture inside the same outline.
+ */
+export function apronMask(w: number, l: number, feather: number): THREE.Texture {
+  const key = `apron-mask:${w.toFixed(1)}:${l.toFixed(1)}:${feather}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const src = apronTexture(w, l, feather).image as HTMLCanvasElement;
+  const canvas = document.createElement('canvas');
+  canvas.width = src.width;
+  canvas.height = src.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(src, 0, 0);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const a = img.data[i + 3];
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = a;
+    img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  cache.set(key, tex);
+  return tex;
+}
+
+/**
  * A gravel drive one tile long (DRIVE_TILE feet), across its full width: two
  * packed wheel tracks, a grassy crown between them and edges that feather
  * into the lawn. Tiles seamlessly along its length.

@@ -12,6 +12,7 @@ import { MeshReflectorMaterial } from '@react-three/drei';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DRIVE_TILE, drivewayTexture } from './materials';
+import { INVERSE_ACES_GLSL, inverseAcesUniforms } from './photoScenery';
 
 export type Setting = 'lake' | 'city' | 'both';
 
@@ -249,9 +250,11 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 
-// Written in display (sRGB) colour, with no tone mapping, so the horizon band
-// lands on exactly the colour the fog fades everything else to.
+// Worked out in display (sRGB) colour, then passed through the inverse of the
+// tone curve, so on screen the horizon band is exactly HAZE, the colour the
+// fog fades everything else to (Scene sets the fog to match either path).
 const SKY_FRAG = /* glsl */ `
+${INVERSE_ACES_GLSL}
 uniform vec3 zenith;
 uniform vec3 horizon;
 uniform vec3 haze;
@@ -291,11 +294,17 @@ void main() {
   }
 
   col = mix(col, haze, 1.0 - smoothstep(-0.01, 0.12, e));
-  gl_FragColor = vec4(col, 1.0);
+  // col is a display colour. Decode it, then undo ACES, so the renderer's or
+  // the effects pass's tone mapping lands back on exactly this colour.
+  vec3 lin = mix(col / 12.92, pow((col + 0.055) / 1.055, vec3(2.4)), step(0.04045, col));
+  gl_FragColor = vec4(inverseACES(lin), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 /** Follows the camera so it is always infinitely far away. */
 export function SkyDome({ radius }: { radius: number }) {
+  const gl = useThree((s) => s.gl);
   const ref = useRef<THREE.Mesh>(null);
   const material = useMemo(
     () =>
@@ -306,6 +315,7 @@ export function SkyDome({ radius }: { radius: number }) {
           zenith: { value: srgb('#3f7cc4') },
           horizon: { value: srgb('#b7d0e6') },
           haze: { value: srgb(HAZE) },
+          ...inverseAcesUniforms(),
           sunDir: { value: SUN.clone() },
           time: { value: 0 },
         },
@@ -320,6 +330,7 @@ export function SkyDome({ radius }: { radius: number }) {
   useFrame(({ camera, clock }) => {
     ref.current?.position.copy(camera.position);
     material.uniforms.time.value = clock.elapsedTime;
+    material.uniforms.acesExposure.value = gl.toneMappingExposure;
   });
   return (
     <mesh ref={ref} material={material} renderOrder={-1000} frustumCulled={false}>
@@ -794,17 +805,23 @@ function LakeMesh({ lake, reflect }: { lake: Lake; reflect: boolean }) {
 
 // ── Drive ───────────────────────────────────────────────────────────────────
 
-function Driveway({ drive }: { drive: Site['drive'] }) {
+/**
+ * The gravel drive. `maxLength` cuts it short (fading out over its last
+ * stretch) where the lawn gives way to a photo backdrop.
+ */
+export function Driveway({ drive, maxLength }: { drive: Site['drive']; maxLength?: number }) {
+  const length = Math.max(10, Math.min(drive.length, maxLength ?? Infinity));
   const geometry = useMemo(() => {
     const STEP = 4;
-    const n = Math.ceil(drive.length / STEP) + 1;
+    const n = Math.ceil(length / STEP) + 1;
+    const col: number[] = [];
     const pos: number[] = [];
     const uv: number[] = [];
     const index: number[] = [];
     let along = 0;
     let prev: [number, number] | null = null;
     for (let i = 0; i < n; i++) {
-      const s = Math.min(i * STEP, drive.length);
+      const s = Math.min(i * STEP, length);
       const x = drive.x(s);
       const z = drive.z0 + s;
       const dx = drive.x(s + 0.5) - drive.x(s - 0.5);
@@ -817,6 +834,8 @@ function Driveway({ drive }: { drive: Site['drive'] }) {
       const hw = drive.width / 2;
       pos.push(x - nx * hw, 0, z - nz * hw, x + nx * hw, 0, z + nz * hw);
       uv.push(0, along / DRIVE_TILE, 1, along / DRIVE_TILE);
+      const fade = maxLength === undefined ? 1 : 1 - smooth(length * 0.65, length, s);
+      col.push(1, 1, 1, fade, 1, 1, 1, fade);
       if (i > 0) {
         const a = (i - 1) * 2;
         index.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
@@ -825,18 +844,19 @@ function Driveway({ drive }: { drive: Site['drive'] }) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
     g.setIndex(index);
     const normals = new Float32Array(pos.length);
     for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
     g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     return g;
-  }, [drive]);
+  }, [drive, length, maxLength]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const map = useMemo(() => drivewayTexture(), []);
   return (
     // Between the lawn (-0.02) and the apron (-0.008).
     <mesh geometry={geometry} position={[0, -0.014, 0]} renderOrder={-2} receiveShadow>
-      <meshStandardMaterial map={map} transparent depthWrite={false} roughness={1} metalness={0} side={THREE.DoubleSide} />
+      <meshStandardMaterial map={map} vertexColors transparent depthWrite={false} roughness={1} metalness={0} side={THREE.DoubleSide} />
     </mesh>
   );
 }

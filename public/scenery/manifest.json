@@ -1,0 +1,101 @@
+{
+  "source": "Poly Haven (polyhaven.com), CC0",
+  "sites": [
+    {
+      "id": "alps_field",
+      "label": "Mountain valley",
+      "sunSide": -1,
+      "fallback": "lake",
+      "sun": {
+        "u": 0.5999,
+        "v": 0.2652,
+        "peak": 98576.1
+      },
+      "ground": "#838459"
+    },
+    {
+      "id": "resting_place",
+      "label": "Lakeside",
+      "sunSide": 1,
+      "fallback": "lake",
+      "sun": {
+        "u": 0.5999,
+        "v": 0.2756,
+        "peak": 33509.2
+      },
+      "ground": "#5c6340"
+    },
+    {
+      "id": "green_point_park",
+      "label": "City edge",
+      "sunSide": -1,
+      "fallback": "city",
+      "ground": "#6b7a3a",
+      "sun": {
+        "u": 0.5822,
+        "v": 0.3125,
+        "peak": 49761.6
+      }
+    },
+    {
+      "id": "lilienstein",
+      "label": "Woodland",
+      "sunSide": 1,
+      "fallback": "lake",
+      "sun": {
+        "u": 0.6004,
+        "v": 0.3818,
+        "peak": 7553.7
+      },
+      "ground": "#77853d"
+    }
+  ],
+  "surfaces": {
+    "grass": {
+      "id": "leafy_grass",
+      "diff": "grass_diff.jpg",
+      "nor": "grass_nor.jpg",
+      "rough": "grass_rough.jpg"
+    },
+    "gravel": {
+      "id": "gravel_floor_02",
+      "diff": "gravel_diff.jpg",
+      "nor": "gravel_nor.jpg",
+      "rough": "gravel_rough.jpg"
+    },
+    "concrete": {
+      "id": "concrete_floor_worn_001",
+      "diff": "concrete_diff.jpg",
+      "nor": "concrete_nor.jpg",
+      "rough": "concrete_rough.jpg"
+    },
+    "asphalt": {
+      "id": "asphalt_02",
+      "diff": "asphalt_diff.jpg",
+      "nor": "asphalt_nor.jpg",
+      "rough": "asphalt_rough.jpg"
+    },
+    "dirt": {
+      "id": "dirt",
+      "diff": "dirt_diff.jpg",
+      "nor": "dirt_nor.jpg",
+      "rough": "dirt_rough.jpg"
+    }
+  },
+  "trees": [
+    {
+      "id": "island_tree_01",
+      "file": "tree_island_tree_01.webp",
+      "frames": 8,
+      "aspect": 0.9771,
+      "modelHeight": 5.03
+    },
+    {
+      "id": "tree_small_02",
+      "file": "tree_tree_small_02.webp",
+      "frames": 8,
+      "aspect": 0.9605,
+      "modelHeight": 4.56
+    }
+  ]
+}

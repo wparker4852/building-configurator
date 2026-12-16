@@ -12,9 +12,13 @@ import { feetInches } from '../core/format';
 import Building from './Building';
 import Equipment from './Equipment';
 import { checkFit, placedRect } from '../core/floorPlan';
-import { apronTexture, grassTuftTexture, groundMacroTexture, groundTexture } from './materials';
+import { apronMask, apronTexture, grassTuftTexture, groundMacroTexture, groundTexture } from './materials';
 import type { HeadOffset } from './headTracking';
-import { Backdrop, HAZE, siteLayout, type Setting, type Site } from './Backdrop';
+import { EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing';
+import { ToneMappingMode, type EffectComposer as Composer } from 'postprocessing';
+import { Backdrop, Driveway, HAZE, siteLayout, type Site } from './Backdrop';
+import { COARSE, SCENERIES, inverseAces, orient, tintToward, usePhotoAssets, useSurface, type SceneryId } from './photoScenery';
+import { ImpostorTrees, PhotoEnvironment, PhotoSky, treeSpots } from './PhotoBackdrop';
 
 export type ViewPreset = 'iso' | 'front' | 'back' | 'side' | 'top';
 
@@ -206,6 +210,15 @@ function standingSpot(items: PlanItem[], geo: BuildingGeometry): { x: number; z:
   return candidates.find(clear) ?? candidates[0];
 }
 
+/**
+ * Desktop gets the effects pass (ambient occlusion) and bigger shadow maps;
+ * phones and tablets, or ?fx=off for comparison, do not. Decided once.
+ */
+const HIGH_QUALITY = !COARSE && !(typeof window !== 'undefined' && /[?&]fx=off\b/.test(window.location.search));
+/** Shared by the renderer and the inverse tone curve; change both or neither. */
+const EXPOSURE = 1.05;
+const DEBUG_SUN = typeof window !== 'undefined' && /[?&]debugSun\b/.test(window.location.search);
+
 /** Feet of grass per ground-texture tile, and per field-scale variation tile. */
 const GRASS_TILE = 6;
 const MACRO_TILE = 120;
@@ -214,41 +227,92 @@ const MACRO_TILE = 120;
  * Multiplies the grass by a field-scale variation map sampled in world space,
  * so the 6' grass tile never shows as a repeat across the lawn.
  */
-function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.Texture) {
+function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.Texture, fade?: { start: number; end: number }) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.macroMap = { value: macro };
+    shader.uniforms.fadeRange = { value: new THREE.Vector2(fade?.start ?? 1e9, fade?.end ?? 2e9) };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vFieldXZ;')
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvFieldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D macroMap;\nvarying vec2 vFieldXZ;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D macroMap;\nuniform vec2 fadeRange;\nvarying vec2 vFieldXZ;')
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         vec3 field = texture2D(macroMap, vFieldXZ / ${MACRO_TILE.toFixed(1)}).rgb;
         vec3 field2 = texture2D(macroMap, vFieldXZ / ${(MACRO_TILE * 3.7).toFixed(1)} + 0.37).rgb;
-        diffuseColor.rgb *= (field * 2.0) * mix(vec3(1.0), field2 * 2.0, 0.5);`,
+        diffuseColor.rgb *= (field * 2.0) * mix(vec3(1.0), field2 * 2.0, 0.5);
+        diffuseColor.a *= 1.0 - smoothstep(fadeRange.x, fadeRange.y, length(vFieldXZ));`,
       );
   };
   material.customProgramCacheKey = () => 'field-variation';
 }
 
-function Ground({ radius, scenery, far }: { radius: number; scenery: boolean; far: number }) {
-  // With scenery the lawn runs out to the hills; without, a modest studio floor.
-  const size = scenery ? Math.ceil(far * 2.2) : radius * 14;
+/** Feet per tile of the scanned lawn. */
+const SCAN_GRASS_TILE = 7;
+/** The drawn landscape's lawn colour, which the scanned grass is tinted to. */
+const DRAWN_LAWN = '#58693a';
+/**
+ * Lit photo ground to albedo, found by eye against the panoramas: the lawn's
+ * base colour is darker than the photo by this much under a clear sky, less
+ * under a hazy one.
+ */
+const LAWN_ALBEDO = 0.7;
+const lawnAlbedo = (clarity: number) => LAWN_ALBEDO / Math.pow(clarity, 2);
+
+/**
+ * The lawn. Scanned grass once it loads (drawn grass until then), tinted to
+ * the photo's own ground. With a photo backdrop it is a disc that fades out
+ * into the photo's field; otherwise it runs out to the hills.
+ */
+function Ground({ radius, scenery, far, lawn }: {
+  radius: number;
+  scenery: boolean;
+  far: number;
+  /** Photo backdrop: how far the lawn reaches, and the photo ground colour to match. */
+  lawn?: { radius: number; ground: string; albedo: number } | null;
+}) {
+  const scan = useSurface(scenery ? 'grass' : null);
+  const size = lawn ? Math.ceil(lawn.radius * 2.05) : scenery ? Math.ceil(far * 2.2) : radius * 14;
   const grass = useMemo(() => {
-    const map = groundTexture().clone();
-    map.needsUpdate = true;
-    // Keeps the grass crisp at grazing angles instead of smearing to flat green.
-    map.anisotropy = 16;
-    map.repeat.set(size / GRASS_TILE, size / GRASS_TILE);
-    const m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
-    withFieldVariation(m, groundMacroTexture());
+    let m: THREE.MeshStandardMaterial;
+    if (scan) {
+      const rep = size / SCAN_GRASS_TILE;
+      const tiled = (t: THREE.Texture) => {
+        const c = t.clone();
+        c.repeat.set(rep, rep);
+        c.anisotropy = 16;
+        c.needsUpdate = true;
+        return c;
+      };
+      // Physical only to switch specular off: grass has no sheen, and a
+      // specular lawn mirrored the bright sky at grazing angles.
+      m = new THREE.MeshPhysicalMaterial({
+        map: tiled(scan.map),
+        normalMap: tiled(scan.normalMap),
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughness: 1,
+        metalness: 0,
+        specularIntensity: 0,
+      });
+      // The photo colour is what the lit lawn should look like; the albedo
+      // that lights up to it is darker.
+      m.color.copy(tintToward(scan.average, lawn?.ground ?? DRAWN_LAWN)).multiplyScalar(lawn ? lawn.albedo : 1);
+    } else {
+      const map = groundTexture().clone();
+      map.needsUpdate = true;
+      // Keeps the grass crisp at grazing angles instead of smearing to flat green.
+      map.anisotropy = 16;
+      map.repeat.set(size / GRASS_TILE, size / GRASS_TILE);
+      m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
+    }
+    withFieldVariation(m, groundMacroTexture(), lawn ? { start: lawn.radius * 0.4, end: lawn.radius } : undefined);
+    m.transparent = !!lawn;
     return m;
-  }, [size]);
+  }, [size, scan, lawn?.radius, lawn?.ground, lawn?.albedo]);
   useEffect(() => () => grass.dispose(), [grass]);
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow renderOrder={lawn ? -3 : 0}>
       <planeGeometry args={[size, size]} />
       {/* Keyed so the swap builds a fresh material rather than leaving the
           grass map on the old one. */}
@@ -281,6 +345,31 @@ function Apron({ geo }: { geo: BuildingGeometry }) {
   const w = Math.round((halfX + APRON_MARGIN) * 2);
   const l = Math.round((halfZ + APRON_MARGIN) * 2);
   const map = useMemo(() => apronTexture(w, l, APRON_FEATHER), [w, l]);
+  const dirt = useSurface('dirt');
+  const scanned = useMemo(() => {
+    if (!dirt) return null;
+    const tiled = (t: THREE.Texture) => {
+      const c = t.clone();
+      c.repeat.set(w / 6, l / 6);
+      c.needsUpdate = true;
+      return c;
+    };
+    return {
+      map: tiled(dirt.map),
+      normalMap: tiled(dirt.normalMap),
+      alphaMap: apronMask(w, l, APRON_FEATHER),
+      // Dry, trodden earth rather than the scan's dark wet soil.
+      color: tintToward(dirt.average, '#6f6250'),
+    };
+  }, [dirt, w, l]);
+  if (scanned) {
+    return (
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.008, 0]} receiveShadow renderOrder={-1}>
+        <planeGeometry args={[w, l]} />
+        <meshPhysicalMaterial key="scan" {...scanned} transparent depthWrite={false} roughness={1} metalness={0} specularIntensity={0} />
+      </mesh>
+    );
+  }
   return (
     // Sits just above the lawn (-0.02) and below the pad's top (+0.01). No
     // polygon offset: at low camera angles it pulled the apron over the pad.
@@ -325,13 +414,15 @@ function tuftGeometry(): THREE.BufferGeometry {
  * thinning with distance, none on the worn apron. Instanced, so thousands
  * cost one draw call; fewer on phones.
  */
-function GrassTufts({ geo, radius, site }: { geo: BuildingGeometry; radius: number; site: Site }) {
+function GrassTufts({ geo, radius, site, ground, albedo = 1 }: { geo: BuildingGeometry; radius: number; site: Site; ground?: string; albedo?: number }) {
   const { halfX, halfZ } = siteExtent(geo);
   const ref = useRef<THREE.InstancedMesh>(null);
   const geometry = useMemo(() => tuftGeometry(), []);
   const material = useMemo(
     () =>
-      new THREE.MeshStandardMaterial({
+      // Physical only to switch specular off; backlit, a specular tuft turned white.
+      new THREE.MeshPhysicalMaterial({
+        specularIntensity: 0,
         map: grassTuftTexture(),
         alphaTest: 0.45,
         side: THREE.FrontSide,
@@ -341,8 +432,13 @@ function GrassTufts({ geo, radius, site }: { geo: BuildingGeometry; radius: numb
     [],
   );
   useEffect(() => () => { geometry.dispose(); material.dispose(); }, [geometry, material]);
+  useEffect(() => {
+    // The tuft texture averages roughly this; pull it toward the photo's grass.
+    material.color.copy(ground ? tintToward([104, 128, 62], ground).multiplyScalar(albedo * 1.1) : new THREE.Color(1, 1, 1));
+  }, [material, ground, albedo]);
   const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
-  const count = coarse ? 2000 : 6000;
+  // Fewer against a photo, where flat cards stand out more.
+  const count = Math.round((coarse ? 2000 : 6000) * (ground ? 0.4 : 1));
 
   useLayoutEffect(() => {
     const mesh = ref.current;
@@ -387,20 +483,30 @@ function GrassTufts({ geo, radius, site }: { geo: BuildingGeometry; radius: numb
   return <instancedMesh ref={ref} args={[geometry, material, count]} receiveShadow frustumCulled={false} />;
 }
 
-function Lighting({ radius }: { radius: number }) {
+/**
+ * The sun and fill. With a photo backdrop the sun comes from where it is in
+ * the photo and the photo's HDR does the fill, so the drawn fill lights drop
+ * to almost nothing.
+ */
+function Lighting({ radius, sun }: { radius: number; sun?: { dir: THREE.Vector3; intensity: number; shadow: number } | null }) {
   const ref = useRef<THREE.DirectionalLight>(null);
   const extent = radius * 1.4;
+  const pos: [number, number, number] = sun
+    ? [sun.dir.x * radius * 1.9, sun.dir.y * radius * 1.9, sun.dir.z * radius * 1.9]
+    : [radius * 1.1, radius * 1.45, radius * 0.75];
   return (
     <>
-      <hemisphereLight args={['#c4dcf5', '#6d7d58', 0.62]} />
-      <ambientLight intensity={0.22} />
+      <hemisphereLight args={['#c4dcf5', '#6d7d58', sun ? 0.12 : 0.62]} />
+      <ambientLight intensity={sun ? 0 : 0.22} />
       <directionalLight
         ref={ref}
-        position={[radius * 1.1, radius * 1.45, radius * 0.75]}
-        intensity={2.1}
+        position={pos}
+        intensity={sun ? sun.intensity : 2.1}
         castShadow
-        shadow-mapSize={[2048, 2048]}
+        shadow-intensity={sun ? sun.shadow : 1}
+        shadow-mapSize={HIGH_QUALITY ? [4096, 4096] : [2048, 2048]}
         shadow-bias={-0.0008}
+        shadow-normalBias={0.12}
         shadow-camera-near={1}
         shadow-camera-far={radius * 8}
         shadow-camera-left={-extent}
@@ -409,7 +515,7 @@ function Lighting({ radius }: { radius: number }) {
         shadow-camera-bottom={-extent}
       />
       {/* A dim fill from the opposite side keeps shaded walls readable. */}
-      <directionalLight position={[-radius, radius * 0.6, -radius * 0.8]} intensity={0.35} />
+      {!sun && <directionalLight position={[-radius, radius * 0.6, -radius * 0.8]} intensity={0.35} />}
     </>
   );
 }
@@ -648,7 +754,7 @@ export type CaptureFn = (opts?: CaptureOptions) => string;
 /** Marks a group as a viewport overlay that clean captures leave out. */
 const OVERLAY = { overlay: true };
 
-function Capture({ onReady }: { onReady?: (fn: CaptureFn) => void }) {
+function Capture({ onReady, composer }: { onReady?: (fn: CaptureFn) => void; composer: React.RefObject<Composer | null> }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
@@ -664,8 +770,10 @@ function Capture({ onReady }: { onReady?: (fn: CaptureFn) => void }) {
           }
         });
       }
-      // Render on demand so the buffer is guaranteed fresh at capture time.
-      gl.render(scene, camera);
+      // Render on demand so the buffer is guaranteed fresh at capture time,
+      // through the effects pass when it is on so the photo matches the screen.
+      const draw = () => (composer.current ? composer.current.render(0) : gl.render(scene, camera));
+      draw();
       const src = gl.domElement;
       const scale = Math.min(1, maxSize / Math.max(src.width, src.height));
       const out = document.createElement('canvas');
@@ -673,10 +781,10 @@ function Capture({ onReady }: { onReady?: (fn: CaptureFn) => void }) {
       out.height = Math.round(src.height * scale);
       out.getContext('2d')!.drawImage(src, 0, 0, out.width, out.height);
       for (const o of hidden) o.visible = true;
-      if (hidden.length) gl.render(scene, camera);
+      if (hidden.length) draw();
       return out.toDataURL('image/jpeg', quality);
     });
-  }, [gl, scene, camera, onReady]);
+  }, [gl, scene, camera, onReady, composer]);
   return null;
 }
 
@@ -693,11 +801,11 @@ export interface SceneProps {
   headOffset?: HeadOffset | null;
   onCaptureReady?: (fn: CaptureFn) => void;
   /** What lies in the distance when scenery is on. */
-  setting?: Setting;
+  backdrop?: SceneryId;
 }
 
 export default function Scene({
-  cfg, catalog, geo, view, inside = false, layers, frameOnly, headOffset, onCaptureReady, setting = 'lake',
+  cfg, catalog, geo, view, inside = false, layers, frameOnly, headOffset, onCaptureReady, backdrop = 'alps_field',
 }: SceneProps) {
   // Pull back far enough that the building's bounding sphere fits the vertical
   // field of view, with a margin so nothing clips at the edges.
@@ -716,36 +824,92 @@ export default function Scene({
   const items = cfg.planItems ?? [];
   const fits = useMemo(() => checkFit(items, geo), [items, geo]);
   const ext = siteExtent(geo);
+  // The photo, once loaded; until then (or for the drawn landscape) the drawn
+  // scenery that most resembles it.
+  const photo = usePhotoAssets(layers.scenery ? backdrop : 'drawn');
+  const fallback = SCENERIES.find((s) => s.id === backdrop)?.fallback ?? 'lake';
   const site = useMemo(
-    () => siteLayout(setting, radius, ext.halfX, ext.halfZ, APRON_MARGIN),
-    [setting, radius, ext.halfX, ext.halfZ],
+    // With a photo there is no drawn lake to keep the grass off.
+    () => siteLayout(photo ? 'city' : fallback, radius, ext.halfX, ext.halfZ, APRON_MARGIN),
+    [photo, fallback, radius, ext.halfX, ext.halfZ],
+  );
+  const lit = useMemo(() => {
+    if (!photo) return null;
+    const { rotation, sun } = orient(photo.site);
+    // Brighter suns read as clearer skies: stronger light, harder shadows.
+    const clarity = THREE.MathUtils.clamp(Math.log10(photo.site.sun.peak) / 5, 0.55, 1);
+    // The HDR already carries the sun's light in its fill, so both stay modest.
+    return { rotation, sun: { dir: sun, intensity: 1.9 * clarity, shadow: 0.55 + 0.45 * clarity }, clarity };
+  }, [photo]);
+  const lawnRadius = Math.max(1000, radius * 14);
+  const spots = useMemo(() => {
+    if (!photo) return [];
+    const woods = photo.site.id === 'lilienstein';
+    return treeSpots({
+      seed: photo.site.id.length * 977 + Math.round(radius),
+      radius,
+      kinds: photo.trees.length,
+      groups: woods ? 6 : photo.site.id === 'green_point_park' ? 2 : 4,
+      perGroup: woods ? 5 : 3,
+      behind: Math.atan2(-1.15, -0.95),
+      blocked: site.blocked,
+    });
+  }, [photo, radius, site]);
+  const effects = HIGH_QUALITY && !headOffset;
+  const composer = useRef<Composer | null>(null);
+  // The drawn sky and fog meet at HAZE on screen. Without the effects pass the
+  // fog is added after tone mapping; with it, before, so it needs the inverse.
+  const fogColor = useMemo(
+    () => (effects ? inverseAces(new THREE.Color(HAZE), EXPOSURE) : new THREE.Color(HAZE)),
+    [effects],
   );
 
   return (
     <Canvas
-      shadows
+      shadows="soft"
       dpr={[1, 2]}
       gl={{ antialias: true, preserveDrawingBuffer: true }}
       camera={{ fov: FOV, near: 0.5, far: 30000, position: [radius * 0.6, radius * 0.4, radius * 0.72] }}
-      onCreated={({ gl }) => {
+      onCreated={({ gl, scene }) => {
+        if (import.meta.env.DEV) (window as unknown as { __three: unknown }).__three = { gl, scene };
         gl.toneMapping = THREE.ACESFilmicToneMapping;
-        gl.toneMappingExposure = 1.05;
+        gl.toneMappingExposure = EXPOSURE;
       }}
     >
-      {layers.scenery ? (
+      {layers.scenery && photo && lit ? (
+        <>
+          <PhotoSky view={photo.view} rotation={lit.rotation} />
+          <PhotoEnvironment env={photo.env} rotation={lit.rotation} intensity={0.32 + 0.18 * lit.clarity} />
+          {DEBUG_SUN && (
+            <mesh position={lit.sun.dir.clone().multiplyScalar(3000)}>
+              <sphereGeometry args={[90, 16, 8]} />
+              <meshBasicMaterial color="red" />
+            </mesh>
+          )}
+          <ImpostorTrees trees={photo.trees} spots={spots} brightness={0.6 + 0.25 * lit.clarity} />
+          <Driveway drive={site.drive} maxLength={Math.min(700, lawnRadius * 0.5) - site.drive.z0} />
+        </>
+      ) : layers.scenery ? (
         <>
           <color attach="background" args={[HAZE]} />
           {/* Linear haze: nothing near the building, full at the far hills. */}
-          <fog attach="fog" args={[HAZE, radius * 2.5, site.far]} />
+          <fog attach="fog" args={[fogColor, radius * 2.5, site.far]} />
           <Backdrop site={site} />
         </>
       ) : (
         <color attach="background" args={['#e4e9ee']} />
       )}
-      <Lighting radius={radius} />
-      <Ground radius={radius} scenery={layers.scenery} far={site.far} />
+      <Lighting radius={radius} sun={layers.scenery ? lit?.sun : null} />
+      <Ground
+        radius={radius}
+        scenery={layers.scenery}
+        far={site.far}
+        lawn={layers.scenery && photo && lit ? { radius: lawnRadius, ground: photo.site.ground, albedo: lawnAlbedo(lit.clarity) } : null}
+      />
       {layers.scenery && <Apron geo={geo} />}
-      {layers.scenery && <GrassTufts geo={geo} radius={radius} site={site} />}
+      {layers.scenery && (
+        <GrassTufts geo={geo} radius={radius} site={site} ground={photo?.site.ground} albedo={lit ? lawnAlbedo(lit.clarity) : 1} />
+      )}
       <Building cfg={cfg} catalog={catalog} geo={geo} frameOnly={frameOnly} />
       {layers.equipment && items.length > 0 && <Equipment items={items} fits={fits} />}
       {layers.dimensions && !inside && <Dimensions cfg={cfg} geo={geo} />}
@@ -757,13 +921,35 @@ export default function Scene({
         enableDamping
         dampingFactor={0.08}
         minDistance={8}
-        maxDistance={radius * 4}
+        // Photo scenery keeps the camera inside the ring of trees.
+        maxDistance={radius * (photo && layers.scenery ? 3 : 4)}
         maxPolarAngle={Math.PI / 2 - 0.03}
         target={[0, focusY, 0]}
       />
       {inside ? <InsideCamera eye={eye} stand={stand} look={look} /> : <CameraRig view={view} radius={radius} focusY={focusY} />}
       {headOffset && <HeadTrackRender offset={headOffset} inside={inside} focusY={focusY} />}
-      <Capture onReady={onCaptureReady} />
+      {effects && (
+        <EffectComposer ref={composer} multisampling={4}>
+          {/* Ambient occlusion: the soft shading where surfaces meet, under
+              eaves, in corners, where legs meet the pad. Radius in feet. */}
+          <N8AO
+            ref={(pass) => {
+              // N8AO converts to sRGB itself unless told not to, and the
+              // composer converts again at the end: a double conversion that
+              // washes everything out. The wrapper does not pass this through.
+              if (pass) (pass as unknown as { configuration: { gammaCorrection: boolean } }).configuration.gammaCorrection = false;
+            }}
+            aoRadius={3}
+            distanceFalloff={1.2}
+            intensity={2.4}
+            quality="medium"
+          />
+          {/* The composer renders off-screen, which skips the renderer's own
+              tone mapping; this puts it back. */}
+          <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
+        </EffectComposer>
+      )}
+      <Capture onReady={onCaptureReady} composer={composer} />
     </Canvas>
   );
 }

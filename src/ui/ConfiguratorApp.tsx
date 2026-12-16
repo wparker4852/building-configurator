@@ -10,9 +10,9 @@ import { readConfigFromUrl, shareLinkFor, writeConfigToUrl } from '../core/seria
 import { saveLead } from '../core/leads';
 import { getSupplier } from '../core/suppliers';
 import Scene, { type CameraView, type CaptureFn, type Layers, type ViewPreset } from '../viewer/Scene';
-import { SETTINGS, type Setting } from '../viewer/Backdrop';
+import { SCENERIES, type SceneryId } from '../viewer/photoScenery';
 
-const SETTING_KEY = 'bc.setting.v1';
+const SETTING_KEY = 'bc.scenery.v2';
 import { startHeadTracking, type HeadOffset } from '../viewer/headTracking';
 import OptionPanel from './OptionPanel';
 import FloorPlan from './FloorPlan';
@@ -164,16 +164,16 @@ export default function ConfiguratorApp({
   const [layers, setLayers] = useState<Layers>({ dimensions: true, orientation: false, scenery: true, equipment: true });
   const [layersOpen, setLayersOpen] = useState(false);
   // The backdrop is a per-viewer preference, remembered in this browser only.
-  const [setting, setSetting] = useState<Setting>(() => {
+  const [setting, setSetting] = useState<SceneryId>(() => {
     try {
       const saved = localStorage.getItem(SETTING_KEY);
-      if (SETTINGS.some((s) => s.id === saved)) return saved as Setting;
+      if (SCENERIES.some((s) => s.id === saved)) return saved as SceneryId;
     } catch {
       /* storage blocked: use the default */
     }
-    return 'lake';
+    return 'alps_field';
   });
-  const chooseSetting = (s: Setting) => {
+  const chooseSetting = (s: SceneryId) => {
     setSetting(s);
     try {
       localStorage.setItem(SETTING_KEY, s);
@@ -490,7 +490,7 @@ export default function ConfiguratorApp({
                     ))}
                     <div className="pop-group" role="radiogroup" aria-label="Setting">
                       <div className="pop-label">Setting</div>
-                      {SETTINGS.map((s) => (
+                      {SCENERIES.map((s) => (
                         <label key={s.id} className="check">
                           <input
                             type="radio"
@@ -535,7 +535,7 @@ export default function ConfiguratorApp({
             // The 3D labels are DOM overlays, so they would sit on top of the plan.
             layers={mode === '2d' ? { ...layers, dimensions: false, orientation: false } : layers}
             frameOnly={frameOnly}
-            setting={setting}
+            backdrop={setting}
             headOffset={tracking === 'on' && mode !== '2d' ? headOffset.current : null}
             onCaptureReady={(fn) => {
               captureRef.current = fn;
