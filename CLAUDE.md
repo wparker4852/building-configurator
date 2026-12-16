@@ -178,12 +178,42 @@ and partner picked three items; they are built:
   show in a tray, in the quote dialog, as the "Your design" section of the quote document, and
   as ~320px thumbnails on the stored lead (Admin → Leads). Session only; not in the share link.
 
+**Distant scenery** (`viewer/Backdrop.tsx`, 2026-12-16; this replaces drei's `Sky`). Layers → Setting
+offers *Lake & mountains*, *City skyline*, or *Lake, mountains & city*. The choice is a per-viewer
+preference kept in `localStorage` (`bc.setting.v1`) and is not part of the share link.
+`siteLayout()` places everything:
+
+- **Trees and lake** start outside the camera's max orbit (`radius * 4.3`), so the camera can
+  never pass through them.
+- **Far ranges** move out only when they have to. The hills ring the whole site and hide the edge
+  of the ground plane.
+- The **lake** and **skyline** sit "behind" the default view (`BEHIND`). The trees thin into
+  sight lines toward them.
+
+How the pieces are built:
+
+- **Sky**: a shader dome that follows the camera, with fbm clouds and a sun glow. It writes sRGB
+  directly, with no tone mapping, so its horizon band equals the fog colour `HAZE` exactly. Do
+  not tone-map it, or a seam appears where the ground meets the sky.
+- **Ranges**: polar heightfields with colour, snow and shading baked per vertex. Shading uses
+  `RELIEF`, a low side light rather than the sun, because the sun sits behind the camera and
+  would flatten them. Each vertex carries a `haze` attribute that replaces the fog factor
+  (`rangeMaterial`).
+- **Trees and city** are instanced and use the normal scene fog. Window bands on the towers come
+  from world position in the shader.
+- **Water** is drei's `MeshReflectorMaterial`, which costs one extra scene render per frame. Touch
+  devices get a plain material and fewer trees.
+- **The gravel drive** leaves the FRONT (+Z) side through the trees. Grass tufts and trees avoid
+  it and the lake (`site.blocked`).
+
+The default `iso` camera was lowered (y 0.62 → 0.34) so the horizon is in the opening view.
+
 **Logged for later, not started** (from the same review):
 
 | Idea | What Sensei does | Notes for us |
 |---|---|---|
-| Sky / horizon setting | Sky photo, panoramic treeline/mountain band, horizon haze, HDR field env | Biggest remaining visual gap. Our ground now meets a plain `Sky`; add a horizon band + fog |
-| Lower default camera | Near eye level, horizon in view | Ours is high and diagrammatic; `DIRECTIONS.iso` |
+| Sky photo / HDR environment | Sky photo, HDR field env lighting the metal | We have a procedural sky and distant scenery now (above). The remaining gap is image-based lighting on the panels. The `v2` lighting branch is the place for it |
+| Eye-level camera | Near eye level | `iso` was lowered to y 0.34. Going further would crop tall buildings |
 | Ghosted frame-only | Panels turn translucent, outline kept | Ours hides the skin entirely |
 | "Underneath" view | Camera preset looking up at roof underside | Cheap: one more preset, customer-facing |
 | AR "View in Your Space" | Places the building via the phone camera | three.js `USDZExporter` (iOS Quick Look) + `GLTFExporter` / `<model-viewer>` (Android) |

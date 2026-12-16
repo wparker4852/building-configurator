@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Html, Line, OrbitControls, Sky } from '@react-three/drei';
+import { Html, Line, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { BuildingConfig, Catalog, PlanItem } from '../core/types';
@@ -14,6 +14,7 @@ import Equipment from './Equipment';
 import { checkFit, placedRect } from '../core/floorPlan';
 import { apronTexture, grassTuftTexture, groundMacroTexture, groundTexture } from './materials';
 import type { HeadOffset } from './headTracking';
+import { Backdrop, HAZE, siteLayout, type Setting, type Site } from './Backdrop';
 
 export type ViewPreset = 'iso' | 'front' | 'back' | 'side' | 'top';
 
@@ -41,7 +42,7 @@ export interface Layers {
 
 /** Unit direction the camera sits along for each preset. */
 const DIRECTIONS: Record<ViewPreset, [number, number, number]> = {
-  iso: [0.95, 0.62, 1.15],
+  iso: [0.95, 0.34, 1.15],
   front: [0, 0.22, 1.6],
   back: [0, 0.22, -1.6],
   side: [1.6, 0.22, 0],
@@ -232,11 +233,14 @@ function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.T
   material.customProgramCacheKey = () => 'field-variation';
 }
 
-function Ground({ radius, scenery }: { radius: number; scenery: boolean }) {
-  const size = radius * 14;
+function Ground({ radius, scenery, far }: { radius: number; scenery: boolean; far: number }) {
+  // With scenery the lawn runs out to the hills; without, a modest studio floor.
+  const size = scenery ? Math.ceil(far * 2.2) : radius * 14;
   const grass = useMemo(() => {
     const map = groundTexture().clone();
     map.needsUpdate = true;
+    // Keeps the grass crisp at grazing angles instead of smearing to flat green.
+    map.anisotropy = 16;
     map.repeat.set(size / GRASS_TILE, size / GRASS_TILE);
     const m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
     withFieldVariation(m, groundMacroTexture());
@@ -321,7 +325,7 @@ function tuftGeometry(): THREE.BufferGeometry {
  * thinning with distance, none on the worn apron. Instanced, so thousands
  * cost one draw call; fewer on phones.
  */
-function GrassTufts({ geo, radius }: { geo: BuildingGeometry; radius: number }) {
+function GrassTufts({ geo, radius, site }: { geo: BuildingGeometry; radius: number; site: Site }) {
   const { halfX, halfZ } = siteExtent(geo);
   const ref = useRef<THREE.InstancedMesh>(null);
   const geometry = useMemo(() => tuftGeometry(), []);
@@ -362,6 +366,7 @@ function GrassTufts({ geo, radius }: { geo: BuildingGeometry; radius: number }) 
       const x = Math.cos(ang) * d;
       const z = Math.sin(ang) * d;
       if (Math.abs(x) < clearX && Math.abs(z) < clearZ) continue;
+      if (site.blocked(x, z, 2)) continue;
       const h = 0.35 + rnd() * 0.5;
       pos.set(x, -0.02, z);
       q.setFromAxisAngle(up, rnd() * Math.PI);
@@ -377,7 +382,7 @@ function GrassTufts({ geo, radius }: { geo: BuildingGeometry; radius: number }) 
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-  }, [halfX, halfZ, radius, count]);
+  }, [halfX, halfZ, radius, count, site]);
 
   return <instancedMesh ref={ref} args={[geometry, material, count]} receiveShadow frustumCulled={false} />;
 }
@@ -687,10 +692,12 @@ export interface SceneProps {
   /** Live head-tracking offset, or null when tracking is off. */
   headOffset?: HeadOffset | null;
   onCaptureReady?: (fn: CaptureFn) => void;
+  /** What lies in the distance when scenery is on. */
+  setting?: Setting;
 }
 
 export default function Scene({
-  cfg, catalog, geo, view, inside = false, layers, frameOnly, headOffset, onCaptureReady,
+  cfg, catalog, geo, view, inside = false, layers, frameOnly, headOffset, onCaptureReady, setting = 'lake',
 }: SceneProps) {
   // Pull back far enough that the building's bounding sphere fits the vertical
   // field of view, with a margin so nothing clips at the edges.
@@ -708,27 +715,37 @@ export default function Scene({
   const look = useRef({ yaw: 0, pitch: 0 });
   const items = cfg.planItems ?? [];
   const fits = useMemo(() => checkFit(items, geo), [items, geo]);
+  const ext = siteExtent(geo);
+  const site = useMemo(
+    () => siteLayout(setting, radius, ext.halfX, ext.halfZ, APRON_MARGIN),
+    [setting, radius, ext.halfX, ext.halfZ],
+  );
 
   return (
     <Canvas
       shadows
       dpr={[1, 2]}
       gl={{ antialias: true, preserveDrawingBuffer: true }}
-      camera={{ fov: FOV, near: 0.5, far: 4000, position: [radius * 0.6, radius * 0.4, radius * 0.72] }}
+      camera={{ fov: FOV, near: 0.5, far: 30000, position: [radius * 0.6, radius * 0.4, radius * 0.72] }}
       onCreated={({ gl }) => {
         gl.toneMapping = THREE.ACESFilmicToneMapping;
         gl.toneMappingExposure = 1.05;
       }}
     >
       {layers.scenery ? (
-        <Sky sunPosition={[radius, radius * 1.3, radius * 0.6]} turbidity={5} rayleigh={1.4} />
+        <>
+          <color attach="background" args={[HAZE]} />
+          {/* Linear haze: nothing near the building, full at the far hills. */}
+          <fog attach="fog" args={[HAZE, radius * 2.5, site.far]} />
+          <Backdrop site={site} />
+        </>
       ) : (
         <color attach="background" args={['#e4e9ee']} />
       )}
       <Lighting radius={radius} />
-      <Ground radius={radius} scenery={layers.scenery} />
+      <Ground radius={radius} scenery={layers.scenery} far={site.far} />
       {layers.scenery && <Apron geo={geo} />}
-      {layers.scenery && <GrassTufts geo={geo} radius={radius} />}
+      {layers.scenery && <GrassTufts geo={geo} radius={radius} site={site} />}
       <Building cfg={cfg} catalog={catalog} geo={geo} frameOnly={frameOnly} />
       {layers.equipment && items.length > 0 && <Equipment items={items} fits={fits} />}
       {layers.dimensions && !inside && <Dimensions cfg={cfg} geo={geo} />}

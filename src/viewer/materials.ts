@@ -768,6 +768,87 @@ export function apronTexture(w: number, l: number, feather: number): THREE.Textu
 }
 
 /**
+ * A gravel drive one tile long (DRIVE_TILE feet), across its full width: two
+ * packed wheel tracks, a grassy crown between them and edges that feather
+ * into the lawn. Tiles seamlessly along its length.
+ */
+export const DRIVE_TILE = 24;
+export function drivewayTexture(): THREE.Texture {
+  const hit = cache.get('driveway');
+  if (hit) return hit;
+  const cw = 160;
+  const ch = 320;
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d')!;
+  const rng = seeded(4242);
+  ctx.fillStyle = '#958670';
+  ctx.fillRect(0, 0, cw, ch);
+  // Loose gravel, wrapped top to bottom so the tile repeats cleanly.
+  for (let i = 0; i < 2600; i++) {
+    const v = (rng(i) - 0.5) * 40;
+    const r = 2 + rng(i + 1) * 6;
+    ctx.fillStyle = css(150 + v, 136 + v, 112 + v * 0.8, 0.28);
+    wrapped(cw, ch, rng(i + 2) * cw, rng(i + 3) * ch, (x, y) => {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+  // Wheel tracks: packed and darker.
+  for (const cx of [0.27, 0.73]) {
+    const grad = ctx.createLinearGradient((cx - 0.12) * cw, 0, (cx + 0.12) * cw, 0);
+    grad.addColorStop(0, 'rgba(92,80,62,0)');
+    grad.addColorStop(0.5, 'rgba(92,80,62,0.45)');
+    grad.addColorStop(1, 'rgba(92,80,62,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect((cx - 0.12) * cw, 0, 0.24 * cw, ch);
+  }
+  // Grass crown down the middle, patchy.
+  for (let i = 0; i < 900; i++) {
+    const x = cw * (0.5 + (rng(i + 500) - 0.5) * 0.22 * (0.4 + rng(i + 501)));
+    const y = rng(i + 502) * ch;
+    const g = 90 + rng(i + 503) * 50;
+    ctx.strokeStyle = css(g * 0.62, g, g * 0.38, 0.55);
+    ctx.lineWidth = 1.2;
+    wrapped(cw, ch, x, y, (px, py) => {
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + (rng(i + 504) - 0.5) * 4, py - 3 - rng(i + 505) * 5);
+      ctx.stroke();
+    });
+  }
+  for (let i = 0; i < 5000; i++) {
+    const v = 80 + rng(i + 9000) * 120;
+    ctx.fillStyle = css(v, v * 0.95, v * 0.86, 0.8);
+    const s = 0.8 + rng(i + 9100) * 1.6;
+    ctx.fillRect(rng(i + 9200) * cw, rng(i + 9300) * ch, s, s);
+  }
+  // Feathered, wobbling edges. The wobble uses whole periods along the tile.
+  const img = ctx.getImageData(0, 0, cw, ch);
+  const TAU = Math.PI * 2;
+  for (let y = 0; y < ch; y++) {
+    const p = y / ch;
+    const wobL = Math.sin(TAU * p + 1.3) * 0.03 + Math.sin(TAU * 3 * p + 0.4) * 0.018 + Math.sin(TAU * 7 * p) * 0.008;
+    const wobR = Math.sin(TAU * 2 * p + 2.1) * 0.028 + Math.sin(TAU * 5 * p + 1.7) * 0.014;
+    for (let x = 0; x < cw; x++) {
+      const u = x / cw;
+      const edge = Math.min(u - 0.05 - wobL, 0.95 + wobR - u);
+      const t = THREE.MathUtils.clamp(edge / 0.13, 0, 1);
+      img.data[(y * cw + x) * 4 + 3] = Math.round(t * t * (3 - 2 * t) * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  cache.set('driveway', tex);
+  return tex;
+}
+
+/**
  * Slab surfaces: concrete with control joints, asphalt, gravel, compacted
  * dirt, treated decking. One tile is 8' for poured surfaces and 4' for loose
  * ones; the caller sets the repeat.

@@ -513,6 +513,9 @@ table.grid .num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
 .check input { accent-color: var(--accent); }
+.check:has(input:disabled) { opacity: 0.45; cursor: default; }
+.pop-group { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 9px; }
+.pop-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); }
 .ht-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-2); }
 .ht-status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
 .ht-status .dot.on { background: var(--green); }

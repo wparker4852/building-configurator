@@ -10,6 +10,9 @@ import { readConfigFromUrl, shareLinkFor, writeConfigToUrl } from '../core/seria
 import { saveLead } from '../core/leads';
 import { getSupplier } from '../core/suppliers';
 import Scene, { type CameraView, type CaptureFn, type Layers, type ViewPreset } from '../viewer/Scene';
+import { SETTINGS, type Setting } from '../viewer/Backdrop';
+
+const SETTING_KEY = 'bc.setting.v1';
 import { startHeadTracking, type HeadOffset } from '../viewer/headTracking';
 import OptionPanel from './OptionPanel';
 import FloorPlan from './FloorPlan';
@@ -160,6 +163,24 @@ export default function ConfiguratorApp({
   const [mode, setMode] = useState<'3d' | 'inside' | '2d'>('3d');
   const [layers, setLayers] = useState<Layers>({ dimensions: true, orientation: false, scenery: true, equipment: true });
   const [layersOpen, setLayersOpen] = useState(false);
+  // The backdrop is a per-viewer preference, remembered in this browser only.
+  const [setting, setSetting] = useState<Setting>(() => {
+    try {
+      const saved = localStorage.getItem(SETTING_KEY);
+      if (SETTINGS.some((s) => s.id === saved)) return saved as Setting;
+    } catch {
+      /* storage blocked: use the default */
+    }
+    return 'lake';
+  });
+  const chooseSetting = (s: Setting) => {
+    setSetting(s);
+    try {
+      localStorage.setItem(SETTING_KEY, s);
+    } catch {
+      /* not remembered; fine */
+    }
+  };
   const [frameOnly, setFrameOnly] = useState(false);
 
   // Head tracking: the offset object is shared with the renderer, which reads
@@ -467,6 +488,21 @@ export default function ConfiguratorApp({
                         {label}
                       </label>
                     ))}
+                    <div className="pop-group" role="radiogroup" aria-label="Setting">
+                      <div className="pop-label">Setting</div>
+                      {SETTINGS.map((s) => (
+                        <label key={s.id} className="check">
+                          <input
+                            type="radio"
+                            name="setting"
+                            disabled={!layers.scenery}
+                            checked={setting === s.id}
+                            onChange={() => chooseSetting(s.id)}
+                          />
+                          {s.label}
+                        </label>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -499,6 +535,7 @@ export default function ConfiguratorApp({
             // The 3D labels are DOM overlays, so they would sit on top of the plan.
             layers={mode === '2d' ? { ...layers, dimensions: false, orientation: false } : layers}
             frameOnly={frameOnly}
+            setting={setting}
             headOffset={tracking === 'on' && mode !== '2d' ? headOffset.current : null}
             onCaptureReady={(fn) => {
               captureRef.current = fn;
