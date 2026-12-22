@@ -278,6 +278,13 @@ function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.T
  */
 const LAWN_TO_PHOTO = [-Math.sin((4.5 * Math.PI) / 180), -Math.sin((1.2 * Math.PI) / 180)];
 
+/**
+ * The lawn is the bottom layer of the ground, so it is pushed back in depth:
+ * the drive, apron and pad above it always win, even at grazing angles. (Never
+ * pull those forward instead: that once drew the apron over the pad.)
+ */
+const LAWN_BEHIND = { polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 };
+
 /** Feet per tile of the scanned lawn. */
 const SCAN_GRASS_TILE = 7;
 /** The drawn landscape's lawn colour, which the scanned grass is tinted to. */
@@ -340,18 +347,23 @@ function Ground({ radius, scenery, far, lawn }: {
       m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
     }
     withFieldVariation(m, groundMacroTexture(), lawn?.photo);
+    Object.assign(m, LAWN_BEHIND);
     return m;
   }, [size, scan, lawn?.ground, lawn?.albedo, lawn?.photo]);
   useEffect(() => () => grass.dispose(), [grass]);
+  // Tiles of at most ~250': across a few huge triangles the depth buffer loses
+  // so much precision that the lawn flickered in front of the drive and apron
+  // lying a fraction of an inch above it whenever the camera moved.
+  const segments = Math.min(240, Math.max(1, Math.ceil(size / 250)));
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
-      <planeGeometry args={[size, size]} />
+      <planeGeometry args={[size, size, segments, segments]} />
       {/* Keyed so the swap builds a fresh material rather than leaving the
           grass map on the old one. */}
       {scenery ? (
         <primitive key="grass" object={grass} attach="material" />
       ) : (
-        <meshStandardMaterial key="plain" color="#c9cfd4" roughness={1} metalness={0} />
+        <meshStandardMaterial key="plain" color="#c9cfd4" roughness={1} metalness={0} {...LAWN_BEHIND} />
       )}
     </mesh>
   );
