@@ -32,6 +32,8 @@ export interface PhotoSite {
   sun: { u: number; v: number; peak: number };
   /** Average photo ground just below the horizon, sRGB hex. */
   ground: string;
+  /** The horizon band at full resolution: file, and the elevations (degrees) it spans. */
+  band?: { file: string; width: number; top: number; bottom: number };
 }
 
 export type SurfaceKind = 'grass' | 'gravel' | 'concrete' | 'asphalt' | 'dirt';
@@ -101,9 +103,20 @@ export interface PhotoAssets {
   site: PhotoSite;
   /** Lighting and reflections. */
   env: THREE.Texture;
-  /** The visible panorama. */
+  /** The visible panorama: the whole sphere, at a modest size (the sky is smooth). */
   view: THREE.Texture;
+  /** The horizon band at the source's full resolution, or null. */
+  band: THREE.Texture | null;
   trees: { impostor: TreeImpostor; map: THREE.Texture }[];
+}
+
+/** Sampled by hand in PHOTO_GLSL: wrap across the seam, smooth with mipmaps. */
+function panoramaTexture(t: THREE.Texture) {
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  t.anisotropy = 8;
+  return t;
 }
 
 function loadSite(id: PhotoSite['id']): Promise<PhotoAssets> {
@@ -111,20 +124,18 @@ function loadSite(id: PhotoSite['id']): Promise<PhotoAssets> {
     const m = await loadManifest();
     const site = m.sites.find((s) => s.id === id);
     if (!site) throw new Error(`no site ${id}`);
-    const [env, view, trees] = await Promise.all([
+    const [env, view, band, trees] = await Promise.all([
       new HDRLoader().loadAsync(sceneryUrl(`${id}_1k.hdr`)).then((t) => {
         t.mapping = THREE.EquirectangularReflectionMapping;
         return t;
       }),
-      texLoader.loadAsync(sceneryUrl(`${id}_${COARSE ? 2048 : 4096}.jpg`)).then((t) => {
-        t.mapping = THREE.EquirectangularReflectionMapping;
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.anisotropy = 8;
-        return t;
-      }),
+      texLoader.loadAsync(sceneryUrl(`${id}_${COARSE ? 2048 : 4096}.jpg`)).then(panoramaTexture),
+      // Phones get the band too: on a small screen the camera's narrow view
+      // magnifies the panorama most.
+      site.band ? texLoader.loadAsync(sceneryUrl(site.band.file)).then(panoramaTexture).catch(() => null) : Promise.resolve(null),
       Promise.all(m.trees.map((tr) => loadTree(tr).then((map) => ({ impostor: tr, map })))),
     ]);
-    return { site, env, view, trees };
+    return { site, env, view, band, trees };
   });
 }
 
@@ -276,4 +287,62 @@ export function inverseAces(color: THREE.Color, exposure: number): THREE.Color {
   };
   const x = new THREE.Vector3(solve(v.x), solve(v.y), solve(v.z)).applyMatrix3(ACES_IN_INV).multiplyScalar(0.6 / exposure);
   return new THREE.Color(Math.max(0, x.x), Math.max(0, x.y), Math.max(0, x.z));
+}
+
+// ── Looking up the panorama ─────────────────────────────────────────────────
+//
+// The sky and the far lawn both show the photo by direction, through this one
+// function, so where the lawn hands over to the photo the pixels are exactly
+// the backdrop's: no projected ground to stretch, no seam.
+
+export const PHOTO_GLSL = /* glsl */ `
+${INVERSE_ACES_GLSL}
+uniform sampler2D photoView;
+uniform sampler2D photoBand;
+uniform float photoHasBand;
+/** Bottom and top of the band, as elevations in radians. */
+uniform vec2 photoBandRange;
+/** The panorama's turn about the vertical (radians), as orient() gives it. */
+uniform float photoRotation;
+
+/** The photo's colour in world direction d, linear, before any tone mapping. */
+vec3 photoColor(vec3 d) {
+  float c = cos(photoRotation), s = sin(photoRotation);
+  vec3 l = normalize(vec3(d.x * c - d.z * s, d.y, d.x * s + d.z * c));
+  // three's equirect convention: u = atan(z, x) / 2pi + 0.5; v up from the bottom.
+  float u = atan(l.z, l.x) * 0.15915494 + 0.5;
+  float el = asin(clamp(l.y, -1.0, 1.0));
+  float v = el * 0.31830989 + 0.5;
+  // Gradients for mip selection, taken from whichever of u or u + 0.5 is
+  // continuous here, so the seam at u = 0/1 draws no line.
+  float u2 = fract(u + 0.5);
+  vec2 dx = vec2(dFdx(u), dFdx(v)), dy = vec2(dFdy(u), dFdy(v));
+  vec2 dx2 = vec2(dFdx(u2), dx.y), dy2 = vec2(dFdy(u2), dy.y);
+  if (abs(dx2.x) + abs(dy2.x) < abs(dx.x) + abs(dy.x)) { dx = dx2; dy = dy2; }
+  vec3 col = textureGrad(photoView, vec2(u, v), dx, dy).rgb;
+  if (photoHasBand > 0.5) {
+    float span = photoBandRange.y - photoBandRange.x;
+    float bv = (el - photoBandRange.x) / span;
+    float k = 3.14159265 / span;
+    vec3 bc = textureGrad(photoBand, vec2(u, bv), vec2(dx.x, dx.y * k), vec2(dy.x, dy.y * k)).rgb;
+    // Feather the band's top and bottom into the full panorama.
+    float w = smoothstep(0.0, 0.05, bv) * (1.0 - smoothstep(0.92, 1.0, bv));
+    col = mix(col, bc, w);
+  }
+  return col;
+}`;
+
+export type PhotoUniforms = ReturnType<typeof photoUniforms>;
+
+/** One set per site, shared by the sky and the lawn so both stay in step. */
+export function photoUniforms(assets: PhotoAssets, rotation: number) {
+  const b = assets.site.band;
+  return {
+    ...inverseAcesUniforms(),
+    photoView: { value: assets.view },
+    photoBand: { value: assets.band ?? assets.view },
+    photoHasBand: { value: assets.band && b ? 1 : 0 },
+    photoBandRange: { value: new THREE.Vector2(((b?.bottom ?? 0) * Math.PI) / 180, ((b?.top ?? 1) * Math.PI) / 180) },
+    photoRotation: { value: rotation },
+  };
 }

@@ -36,6 +36,9 @@ const SITES = [
   { id: 'lilienstein', label: 'Woodland', sunSide: 1, fallback: 'lake' },
 ];
 
+/** Elevations (degrees) of the full-resolution horizon band. */
+const BAND = { top: 30, bottom: -8 };
+
 /** Ground surfaces: the key is what the app calls it. */
 const SURFACES = {
   grass: 'leafy_grass',
@@ -123,10 +126,28 @@ async function site(s) {
       .jpeg({ quality: q, mozjpeg: true, progressive: true })
       .toFile(path.join(OUT, `${s.id}_${w}.jpg`));
   }
+  // The horizon band at the source's full resolution: where all the detail
+  // the eye lands on is (trees, buildings, hills). The full panorama above
+  // stays at 4096 for the sky, which is smooth.
+  const meta = await sharp(jpg, { limitInputPixels: false }).metadata();
+  const top = Math.round(((90 - BAND.top) / 180) * meta.height);
+  const height = Math.round(((BAND.top - BAND.bottom) / 180) * meta.height);
+  const bandFile = `${s.id}_band.jpg`;
+  await sharp(jpg, { limitInputPixels: false })
+    .extract({ left: 0, top, width: meta.width, height })
+    .jpeg({ quality: 88, mozjpeg: true, progressive: true })
+    .toFile(path.join(OUT, bandFile));
+  const band = {
+    file: bandFile,
+    width: meta.width,
+    // The exact elevations (degrees) the rows cover, after rounding to pixels.
+    top: +(90 - (top / meta.height) * 180).toFixed(4),
+    bottom: +(90 - ((top + height) / meta.height) * 180).toFixed(4),
+  };
   // Just below the horizon is what our lawn meets; further down is what lies
   // under the camera and is never shown.
   const ground = await bandColour(jpg, 0.505, 0.535);
-  return { ...s, sun, ground: s.ground ?? ground };
+  return { ...s, sun, ground: s.ground ?? ground, band };
 }
 
 async function surface(key, id) {

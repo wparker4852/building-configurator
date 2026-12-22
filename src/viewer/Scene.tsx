@@ -17,7 +17,10 @@ import type { HeadOffset } from './headTracking';
 import { EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing';
 import { ToneMappingMode, type EffectComposer as Composer } from 'postprocessing';
 import { Backdrop, Driveway, HAZE, siteLayout, type Site } from './Backdrop';
-import { COARSE, SCENERIES, inverseAces, orient, tintToward, usePhotoAssets, useSurface, type SceneryId } from './photoScenery';
+import {
+  COARSE, PHOTO_GLSL, SCENERIES, inverseAces, orient, photoUniforms, tintToward, usePhotoAssets, useSurface,
+  type PhotoUniforms, type SceneryId,
+} from './photoScenery';
 import { ImpostorTrees, PhotoEnvironment, PhotoSky, treeSpots } from './PhotoBackdrop';
 
 export type ViewPreset = 'iso' | 'front' | 'back' | 'side' | 'top';
@@ -227,26 +230,53 @@ const MACRO_TILE = 120;
  * Multiplies the grass by a field-scale variation map sampled in world space,
  * so the 6' grass tile never shows as a repeat across the lawn.
  */
-function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.Texture, fade?: { start: number; end: number }) {
+function withFieldVariation(material: THREE.MeshStandardMaterial, macro: THREE.Texture, photo?: PhotoUniforms) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.macroMap = { value: macro };
-    shader.uniforms.fadeRange = { value: new THREE.Vector2(fade?.start ?? 1e9, fade?.end ?? 2e9) };
+    if (photo) Object.assign(shader.uniforms, photo);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vFieldXZ;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvFieldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+      .replace('#include <common>', '#include <common>\nvarying vec2 vFieldXZ;\nvarying vec3 vLawnWorld;')
+      .replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvLawnWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFieldXZ = vLawnWorld.xz;',
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D macroMap;\nuniform vec2 fadeRange;\nvarying vec2 vFieldXZ;')
+      .replace(
+        '#include <common>',
+        `#include <common>\nuniform sampler2D macroMap;\nvarying vec2 vFieldXZ;\nvarying vec3 vLawnWorld;\n${photo ? PHOTO_GLSL : ''}`,
+      )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         vec3 field = texture2D(macroMap, vFieldXZ / ${MACRO_TILE.toFixed(1)}).rgb;
         vec3 field2 = texture2D(macroMap, vFieldXZ / ${(MACRO_TILE * 3.7).toFixed(1)} + 0.37).rgb;
-        diffuseColor.rgb *= (field * 2.0) * mix(vec3(1.0), field2 * 2.0, 0.5);
-        diffuseColor.a *= 1.0 - smoothstep(fadeRange.x, fadeRange.y, length(vFieldXZ));`,
+        diffuseColor.rgb *= (field * 2.0) * mix(vec3(1.0), field2 * 2.0, 0.5);`,
       );
+    if (photo) {
+      // Toward the horizon the lawn becomes the photo itself: the backdrop's
+      // own pixels for this direction, blended by how far below the horizon
+      // we are looking. Nothing is projected, so nothing stretches.
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <tonemapping_fragment>',
+        `{
+          vec3 lawnDir = normalize(vLawnWorld - cameraPosition);
+          float toPhoto = smoothstep(${LAWN_TO_PHOTO[0].toFixed(4)}, ${LAWN_TO_PHOTO[1].toFixed(4)}, lawnDir.y);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, inverseACES(photoColor(lawnDir)), toPhoto);
+        }
+        #include <tonemapping_fragment>`,
+      );
+    }
   };
-  material.customProgramCacheKey = () => 'field-variation';
+  material.customProgramCacheKey = () => (photo ? 'field-variation-photo' : 'field-variation');
 }
+
+/**
+ * Where the lawn hands over to the photo, as the sine of the angle below the
+ * horizon: all lawn steeper than ~4.5°, all photo flatter than ~1.2°. From
+ * orbit height that puts the handover a few hundred feet out, past the
+ * building, the drive and the trees.
+ */
+const LAWN_TO_PHOTO = [-Math.sin((4.5 * Math.PI) / 180), -Math.sin((1.2 * Math.PI) / 180)];
 
 /** Feet per tile of the scanned lawn. */
 const SCAN_GRASS_TILE = 7;
@@ -262,18 +292,21 @@ const lawnAlbedo = (clarity: number) => LAWN_ALBEDO / Math.pow(clarity, 2);
 
 /**
  * The lawn. Scanned grass once it loads (drawn grass until then), tinted to
- * the photo's own ground. With a photo backdrop it is a disc that fades out
- * into the photo's field; otherwise it runs out to the hills.
+ * the photo's own ground. With a photo backdrop it runs to the horizon and,
+ * toward it, turns into the photo (withFieldVariation); otherwise it runs out
+ * to the hills.
  */
 function Ground({ radius, scenery, far, lawn }: {
   radius: number;
   scenery: boolean;
   far: number;
-  /** Photo backdrop: how far the lawn reaches, and the photo ground colour to match. */
-  lawn?: { radius: number; ground: string; albedo: number } | null;
+  /** Photo backdrop: the photo ground colour to match, and the panorama to hand over to. */
+  lawn?: { ground: string; albedo: number; photo: PhotoUniforms } | null;
 }) {
   const scan = useSurface(scenery ? 'grass' : null);
-  const size = lawn ? Math.ceil(lawn.radius * 2.05) : scenery ? Math.ceil(far * 2.2) : radius * 14;
+  // With a photo the plane reaches past the far plane; beyond that the sky
+  // sphere shows the same pixels the lawn hands over to.
+  const size = lawn ? 60000 : scenery ? Math.ceil(far * 2.2) : radius * 14;
   const grass = useMemo(() => {
     let m: THREE.MeshStandardMaterial;
     if (scan) {
@@ -306,13 +339,12 @@ function Ground({ radius, scenery, far, lawn }: {
       map.repeat.set(size / GRASS_TILE, size / GRASS_TILE);
       m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0 });
     }
-    withFieldVariation(m, groundMacroTexture(), lawn ? { start: lawn.radius * 0.4, end: lawn.radius } : undefined);
-    m.transparent = !!lawn;
+    withFieldVariation(m, groundMacroTexture(), lawn?.photo);
     return m;
-  }, [size, scan, lawn?.radius, lawn?.ground, lawn?.albedo]);
+  }, [size, scan, lawn?.ground, lawn?.albedo, lawn?.photo]);
   useEffect(() => () => grass.dispose(), [grass]);
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow renderOrder={lawn ? -3 : 0}>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.02, 0]} receiveShadow>
       <planeGeometry args={[size, size]} />
       {/* Keyed so the swap builds a fresh material rather than leaving the
           grass map on the old one. */}
@@ -841,7 +873,8 @@ export default function Scene({
     // The HDR already carries the sun's light in its fill, so both stay modest.
     return { rotation, sun: { dir: sun, intensity: 1.9 * clarity, shadow: 0.55 + 0.45 * clarity }, clarity };
   }, [photo]);
-  const lawnRadius = Math.max(1000, radius * 14);
+  // The panorama lookup, shared by the sky and the far lawn.
+  const pano = useMemo(() => (photo && lit ? photoUniforms(photo, lit.rotation) : null), [photo, lit]);
   const spots = useMemo(() => {
     if (!photo) return [];
     const woods = photo.site.id === 'lilienstein';
@@ -870,15 +903,15 @@ export default function Scene({
       dpr={[1, 2]}
       gl={{ antialias: true, preserveDrawingBuffer: true }}
       camera={{ fov: FOV, near: 0.5, far: 30000, position: [radius * 0.6, radius * 0.4, radius * 0.72] }}
-      onCreated={({ gl, scene }) => {
-        if (import.meta.env.DEV) (window as unknown as { __three: unknown }).__three = { gl, scene };
+      onCreated={({ gl, scene, get }) => {
+        if (import.meta.env.DEV) (window as unknown as { __three: unknown }).__three = { gl, scene, get };
         gl.toneMapping = THREE.ACESFilmicToneMapping;
         gl.toneMappingExposure = EXPOSURE;
       }}
     >
-      {layers.scenery && photo && lit ? (
+      {layers.scenery && photo && lit && pano ? (
         <>
-          <PhotoSky view={photo.view} rotation={lit.rotation} />
+          <PhotoSky uniforms={pano} />
           <PhotoEnvironment env={photo.env} rotation={lit.rotation} intensity={0.32 + 0.18 * lit.clarity} />
           {DEBUG_SUN && (
             <mesh position={lit.sun.dir.clone().multiplyScalar(3000)}>
@@ -887,7 +920,8 @@ export default function Scene({
             </mesh>
           )}
           <ImpostorTrees trees={photo.trees} spots={spots} brightness={0.6 + 0.25 * lit.clarity} />
-          <Driveway drive={site.drive} maxLength={Math.min(700, lawnRadius * 0.5) - site.drive.z0} />
+          {/* Short: past this the lawn is handing over to the photo's own ground. */}
+          <Driveway drive={site.drive} maxLength={Math.max(60, radius * 3.2) - site.drive.z0} />
         </>
       ) : layers.scenery ? (
         <>
@@ -904,7 +938,7 @@ export default function Scene({
         radius={radius}
         scenery={layers.scenery}
         far={site.far}
-        lawn={layers.scenery && photo && lit ? { radius: lawnRadius, ground: photo.site.ground, albedo: lawnAlbedo(lit.clarity) } : null}
+        lawn={layers.scenery && photo && lit && pano ? { ground: photo.site.ground, albedo: lawnAlbedo(lit.clarity), photo: pano } : null}
       />
       {layers.scenery && <Apron geo={geo} />}
       {layers.scenery && (

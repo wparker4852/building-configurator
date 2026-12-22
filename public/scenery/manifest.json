@@ -11,7 +11,13 @@
         "v": 0.2652,
         "peak": 98576.1
       },
-      "ground": "#838459"
+      "ground": "#838459",
+      "band": {
+        "file": "alps_field_band.jpg",
+        "width": 8192,
+        "top": 30.0146,
+        "bottom": -7.998
+      }
     },
     {
       "id": "resting_place",
@@ -23,7 +29,13 @@
         "v": 0.2756,
         "peak": 33509.2
       },
-      "ground": "#5c6340"
+      "ground": "#5c6340",
+      "band": {
+        "file": "resting_place_band.jpg",
+        "width": 8192,
+        "top": 30.0146,
+        "bottom": -7.998
+      }
     },
     {
       "id": "green_point_park",
@@ -35,6 +47,12 @@
         "u": 0.5822,
         "v": 0.3125,
         "peak": 49761.6
+      },
+      "band": {
+        "file": "green_point_park_band.jpg",
+        "width": 8192,
+        "top": 30.0146,
+        "bottom": -7.998
       }
     },
     {
@@ -47,7 +65,13 @@
         "v": 0.3818,
         "peak": 7553.7
       },
-      "ground": "#77853d"
+      "ground": "#77853d",
+      "band": {
+        "file": "lilienstein_band.jpg",
+        "width": 8192,
+        "top": 30.0146,
+        "bottom": -7.998
+      }
     }
   ],
   "surfaces": {

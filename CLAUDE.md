@@ -188,18 +188,25 @@ All assets are Poly Haven, CC0. They are prepared by `scripts/scenery/` and comm
 `public/scenery/`; nothing is fetched from Poly Haven at runtime. Per site the app loads:
 
 - a 1k `.hdr` for lighting and reflections, at about 1.6 MB;
-- the panorama as a JPEG: 4096 px on desktop, 2048 px on phones;
+- the whole panorama as a JPEG: 4096 px on desktop, 2048 px on phones (it supplies the sky);
+- the **horizon band** at the source's full 8192 px width, 8° below to 30° above the horizon
+  (`<id>_band.jpg`, 0.6–1.4 MB). Every device gets it, because that band is where the
+  detail is;
 - the scanned ground surfaces and the tree impostors.
 
-A visitor downloads about 5–6 MB on desktop and about 4 MB on a phone, after the first frame.
+A visitor downloads about 6–7 MB on desktop and about 5 MB on a phone, after the first frame.
 Until the assets arrive, or if they fail, the site's `fallback` drawn scenery shows instead.
 
 How the photo scenery works:
 
-- **Backdrop** (`PhotoBackdrop.tsx`): three's `GroundedSkybox`, so the photo's field runs out
-  with perspective.
-  - It projects from `PHOTO_EYE` = 14', not the real 5.5'. Seen from orbit height, the
-    real 5.5' smeared the distant field into a wall.
+- **Backdrop** (`PhotoSky` in `PhotoBackdrop.tsx`): an infinitely distant sphere that follows the
+  camera and shows the photo by direction. `photoColor()` (`PHOTO_GLSL` in `photoScenery.ts`)
+  samples the equirect by hand, with the band laid over the full panorama.
+  - It uses `textureGrad` with seam-safe gradients, so there is no line at u = 0/1.
+  - Do not go back to `GroundedSkybox` (projecting the photo onto a ground disc). Anything just
+    below the photo's horizon (bases of buildings, fences, hedges) was stretched across
+    hundreds of feet of the disc, and showed as a smeared band between the 3D lawn and the
+    photo.
   - The panorama is already a display image. Its shader applies the exact inverse of three's
     ACES curve (`INVERSE_ACES_GLSL` in `photoScenery.ts`), so tone mapping returns it unchanged,
     with or without the effects pass. The drawn sky uses the same inverse.
@@ -212,8 +219,14 @@ How the photo scenery works:
   - The directional light comes from that same direction.
   - To check a new site, add `?debugSun`: it draws a red ball where the light comes from, and
     the ball should sit on the photo's sun. Look up from the inside view with Frame only on.
-- **Lawn**: scanned `leafy_grass` on a disc of radius `max(1000, radius*14)` that fades into the
-  photo ground.
+- **Lawn**: scanned `leafy_grass` on a plane out past the far plane. Toward the horizon it turns
+  into the photo itself (`withFieldVariation` with `photo` uniforms).
+  - Its colour is blended, by how far below the horizon the view direction points
+    (`LAWN_TO_PHOTO`: all lawn steeper than 4.5°, all photo flatter than 1.2°), with
+    `photoColor()` for that same direction.
+  - The far lawn is therefore exactly the backdrop's pixels, so there is no seam and nothing
+    is projected. The handover is by angle, not distance, so it holds at any camera height.
+  - The drive is cut short (`radius * 3.2`) to stay out of the handover zone.
   - Its colour is tinted to the photo's field just below the horizon (`ground` in the
     manifest). `green_point_park` pins it by eye because its near field is in shade.
   - The tinted colour is scaled by `lawnAlbedo(clarity)`, because the lit lawn should match the

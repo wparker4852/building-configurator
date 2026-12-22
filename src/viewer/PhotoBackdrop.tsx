@@ -1,21 +1,11 @@
-// The photo setting: a real panorama projected onto the ground and sky, its HDR
-// lighting and reflections, and baked tree impostors standing on the lawn.
+// The photo setting: a real panorama as the backdrop, its HDR lighting and
+// reflections, and baked tree impostors standing on the lawn.
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { GroundedSkybox } from 'three/examples/jsm/objects/GroundedSkybox.js';
-import { INVERSE_ACES_GLSL, inverseAcesUniforms, type PhotoAssets, type TreeImpostor } from './photoScenery';
+import { PHOTO_GLSL, type PhotoAssets, type PhotoUniforms, type TreeImpostor } from './photoScenery';
 
-/**
- * The height the panorama's ground is projected from, in feet. The real
- * camera stood at ~5.5'; projecting from nearer our orbit height keeps the
- * photo's distant field from smearing into a wall when seen from above. Its
- * ground is covered by our lawn out to where the smear would start.
- */
-const PHOTO_EYE = 14;
-/** Feet to the projection sphere; beyond the lawn, inside the camera's far plane. */
-const PHOTO_RADIUS = 6000;
 
 /** Lighting and reflections from the panorama's HDR. */
 export function PhotoEnvironment({ env, rotation, intensity }: { env: THREE.Texture; rotation: number; intensity: number }) {
@@ -34,42 +24,54 @@ export function PhotoEnvironment({ env, rotation, intensity }: { env: THREE.Text
   return null;
 }
 
+const SKY_VERT = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const SKY_FRAG = /* glsl */ `
+${PHOTO_GLSL}
+varying vec3 vDir;
+void main() {
+  gl_FragColor = vec4(inverseACES(photoColor(normalize(vDir))), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
 /**
- * The panorama on a sphere whose lower half is flattened into ground, so the
- * photo's field runs out from under the building with real perspective.
- * Drawn first and never depth-tested: everything else lands on top of it.
+ * The panorama as an infinitely distant backdrop: a sphere that follows the
+ * camera and shows the photo by direction. Below the horizon our lawn covers
+ * it and hands over to it (see Ground in Scene.tsx). It used to be projected
+ * onto a flat ground disc, which stretched everything just below the photo's
+ * horizon into a smeared band. Drawn first and never depth-tested.
  */
-export function PhotoSky({ view, rotation }: { view: THREE.Texture; rotation: number }) {
-  const gl = useThree((s) => s.gl);
-  const sky = useMemo(() => {
-    const s = new GroundedSkybox(view, PHOTO_EYE, PHOTO_RADIUS, 96);
-    const m = s.material as THREE.MeshBasicMaterial;
-    m.fog = false;
-    m.depthTest = false;
-    const uniforms = inverseAcesUniforms();
-    m.userData.uniforms = uniforms;
-    m.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, uniforms);
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>\n${INVERSE_ACES_GLSL}`)
-        .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.rgb = inverseACES(gl_FragColor.rgb);');
-    };
-    m.customProgramCacheKey = () => 'photo-sky';
-    s.renderOrder = -1000;
-    s.frustumCulled = false;
-    // The projected ground sits just under our lawn (-0.02), so the lawn and
-    // everything on it always draw over the photo's own ground.
-    s.position.y = PHOTO_EYE - 0.4;
-    return s;
-  }, [view]);
-  useEffect(() => () => {
-    sky.geometry.dispose();
-    (sky.material as THREE.Material).dispose();
-  }, [sky]);
-  useFrame(() => {
-    (sky.material as THREE.MeshBasicMaterial).userData.uniforms.acesExposure.value = gl.toneMappingExposure;
+export function PhotoSky({ uniforms }: { uniforms: PhotoUniforms }) {
+  const ref = useRef<THREE.Mesh>(null);
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SKY_VERT,
+        fragmentShader: SKY_FRAG,
+        uniforms,
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+        fog: false,
+      }),
+    [uniforms],
+  );
+  useEffect(() => () => material.dispose(), [material]);
+  useFrame(({ camera, gl }) => {
+    ref.current?.position.copy(camera.position);
+    uniforms.acesExposure.value = gl.toneMappingExposure;
   });
-  return <primitive object={sky} rotation={[0, rotation, 0]} />;
+  return (
+    <mesh ref={ref} material={material} renderOrder={-1000} frustumCulled={false}>
+      <sphereGeometry args={[20000, 64, 32]} />
+    </mesh>
+  );
 }
 
 // ── Tree impostors ──────────────────────────────────────────────────────────
