@@ -868,9 +868,10 @@ export default function Scene({
   const items = cfg.planItems ?? [];
   const fits = useMemo(() => checkFit(items, geo), [items, geo]);
   const ext = siteExtent(geo);
-  // The photo, once loaded; until then (or for the drawn landscape) the drawn
-  // scenery that most resembles it.
-  const photo = usePhotoAssets(layers.scenery ? backdrop : 'drawn');
+  // The photo, once loaded. While the first one loads only the drawn sky shows
+  // (a whole drawn landscape swapping for the photo read as a glitch); the full
+  // drawn scenery is for the Drawn landscape choice, or if the photo fails.
+  const { assets: photo, pending: photoPending } = usePhotoAssets(layers.scenery ? backdrop : 'drawn');
   const fallback = SCENERIES.find((s) => s.id === backdrop)?.fallback ?? 'lake';
   const site = useMemo(
     // With a photo there is no drawn lake to keep the grass off.
@@ -940,7 +941,7 @@ export default function Scene({
           <color attach="background" args={[HAZE]} />
           {/* Linear haze: nothing near the building, full at the far hills. */}
           <fog attach="fog" args={[fogColor, radius * 2.5, site.far]} />
-          <Backdrop site={site} />
+          <Backdrop site={site} skyOnly={photoPending} />
         </>
       ) : (
         <color attach="background" args={['#e4e9ee']} />

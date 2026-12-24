@@ -863,7 +863,8 @@ export function Driveway({ drive, maxLength }: { drive: Site['drive']; maxLength
 
 // ── Everything together ─────────────────────────────────────────────────────
 
-export function Backdrop({ site }: { site: Site }) {
+/** `skyOnly`: just the sky and haze, while a photo backdrop loads. */
+export function Backdrop({ site, skyOnly = false }: { site: Site; skyOnly?: boolean }) {
   const gl = useThree((s) => s.gl);
   const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
   const lowEnd = coarse || gl.capabilities.maxTextureSize < 8192;
@@ -896,12 +897,12 @@ export function Backdrop({ site }: { site: Site }) {
   return (
     <>
       <SkyDome radius={site.far * 1.6} />
-      {ranges.map((spec, i) => (
+      {!skyOnly && ranges.map((spec, i) => (
         <Range key={i} spec={spec} />
       ))}
-      {site.city && <City city={site.city} />}
-      <Trees site={site} count={lowEnd ? 700 : 1600} />
-      {site.lake && <LakeMesh lake={site.lake} reflect={!lowEnd} />}
+      {!skyOnly && site.city && <City city={site.city} />}
+      {!skyOnly && <Trees site={site} count={lowEnd ? 700 : 1600} />}
+      {!skyOnly && site.lake && <LakeMesh lake={site.lake} reflect={!lowEnd} />}
       <Driveway drive={site.drive} />
     </>
   );

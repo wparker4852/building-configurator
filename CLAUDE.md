@@ -195,7 +195,15 @@ All assets are Poly Haven, CC0. They are prepared by `scripts/scenery/` and comm
 - the scanned ground surfaces and the tree impostors.
 
 A visitor downloads about 6–7 MB on desktop and about 5 MB on a phone, after the first frame.
-Until the assets arrive, or if they fail, the site's `fallback` drawn scenery shows instead.
+Loading is in two stages (`loadQuick` / `loadFull` in `photoScenery.ts`):
+
+- The **quick** stage is the HDR plus the 2048 panorama, about 2 MB. It puts the real photo up.
+- The **full** stage then swaps in the band, the 4096 panorama and the trees.
+
+Until the first photo arrives, only the drawn **sky** shows (`Backdrop skyOnly`). A whole drawn
+landscape swapping for the photo read as a glitch. When you switch sites, the photo already on
+screen stays until the new one's quick stage arrives. The site's `fallback` drawn scenery shows
+only if the photo fails to load.
 
 How the photo scenery works:
 

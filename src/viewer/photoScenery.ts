@@ -119,23 +119,40 @@ function panoramaTexture(t: THREE.Texture) {
   return t;
 }
 
-function loadSite(id: PhotoSite['id']): Promise<PhotoAssets> {
-  return once(`site:${id}`, async () => {
+/**
+ * First stage, about 2 MB: the HDR and the small panorama. Enough to show the
+ * real photo, so the visitor is not looking at a stand-in for long.
+ */
+function loadQuick(id: PhotoSite['id']): Promise<PhotoAssets> {
+  return once(`quick:${id}`, async () => {
     const m = await loadManifest();
     const site = m.sites.find((s) => s.id === id);
     if (!site) throw new Error(`no site ${id}`);
-    const [env, view, band, trees] = await Promise.all([
+    const [env, view] = await Promise.all([
       new HDRLoader().loadAsync(sceneryUrl(`${id}_1k.hdr`)).then((t) => {
         t.mapping = THREE.EquirectangularReflectionMapping;
         return t;
       }),
-      texLoader.loadAsync(sceneryUrl(`${id}_${COARSE ? 2048 : 4096}.jpg`)).then(panoramaTexture),
+      texLoader.loadAsync(sceneryUrl(`${id}_2048.jpg`)).then(panoramaTexture),
+    ]);
+    return { site, env, view, band: null, trees: [] };
+  });
+}
+
+/** Second stage: the sharp horizon band, the large panorama and the trees. */
+function loadFull(id: PhotoSite['id']): Promise<PhotoAssets> {
+  return once(`site:${id}`, async () => {
+    const m = await loadManifest();
+    const quick = await loadQuick(id);
+    const { site } = quick;
+    const [view, band, trees] = await Promise.all([
+      COARSE ? quick.view : texLoader.loadAsync(sceneryUrl(`${id}_4096.jpg`)).then(panoramaTexture),
       // Phones get the band too: on a small screen the camera's narrow view
       // magnifies the panorama most.
       site.band ? texLoader.loadAsync(sceneryUrl(site.band.file)).then(panoramaTexture).catch(() => null) : Promise.resolve(null),
       Promise.all(m.trees.map((tr) => loadTree(tr).then((map) => ({ impostor: tr, map })))),
     ]);
-    return { site, env, view, band, trees };
+    return { site, env: quick.env, view, band, trees };
   });
 }
 
@@ -149,8 +166,44 @@ function loadTree(tr: TreeImpostor) {
   );
 }
 
-export function usePhotoAssets(id: SceneryId): PhotoAssets | null {
-  return useLoaded(id === 'drawn' ? null : id, () => loadSite(id as PhotoSite['id']));
+export interface PhotoState {
+  /** What to show: the newest stage loaded, or the previous site's photo while
+   *  a newly chosen one loads. Null for the drawn landscape. */
+  assets: PhotoAssets | null;
+  /** Still waiting for the first photo (nothing to show yet). */
+  pending: boolean;
+}
+
+/**
+ * The chosen site in two stages (quick, then full). On a switch, the photo
+ * already on screen stays until the new one's quick stage arrives, rather than
+ * flashing the drawn scenery in between.
+ */
+export function usePhotoAssets(id: SceneryId): PhotoState {
+  const [shown, setShown] = useState<PhotoAssets | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    if (id === 'drawn') return;
+    setFailed(null);
+    let live = true;
+    let full = false;
+    const show = (a: PhotoAssets, isFull: boolean) => {
+      if (!live || (full && !isFull)) return;
+      full ||= isFull;
+      setShown(a);
+    };
+    const fail = (err: unknown) => {
+      console.warn('scenery:', id, err);
+      if (live && !full) setFailed(id);
+    };
+    loadQuick(id).then((a) => show(a, false), fail);
+    loadFull(id).then((a) => show(a, true), (err) => console.warn('scenery:', id, err));
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  if (id === 'drawn' || failed === id) return { assets: null, pending: false };
+  return { assets: shown, pending: !shown };
 }
 
 export interface Surface {
